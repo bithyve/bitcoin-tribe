@@ -17,8 +17,7 @@ import { hp } from 'src/constants/responsive';
 import RefreshControlView from 'src/components/RefreshControlView';
 import { Keys } from 'src/storage';
 import { NavigationRoutes } from 'src/navigation/NavigationRoutes';
-import { Asset } from 'src/models/interfaces/RGBWallet';
-import { useObject } from '@realm/react';
+import useAssetById from 'src/hooks/useAssetById';
 import { RealmSchema } from 'src/storage/enum';
 import { filterGasFreeTransfers } from 'src/utils/gasFreeTransactions';
 
@@ -30,7 +29,7 @@ function CoinAllTransaction() {
   const { translations } = useContext(LocalizationContext);
   const { wallet: walletTranslations } = translations;
   const { assetId, schema, hidePrecision=false, name } = useRoute().params as { assetId: string, schema: RealmSchema, hidePrecision:boolean, name: string };
-  const asset = useObject<Asset>(schema, assetId);
+  const asset = useAssetById(schema, assetId);
   const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
 
   const filteredTransactions = React.useMemo(() => {

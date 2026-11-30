@@ -76,7 +76,6 @@ export function useChat(): UseChatResult {
         name: app?.appName || 'Anonymous',
         image: app?.walletImage || app?.imageUrl || '',
       };
-      console.log('[useChat] Initializing with seed:', seed)
       chatService.initialize(seed, userProfile)
         .then(() => {
           console.log('[useChat] ✅ Initialized');

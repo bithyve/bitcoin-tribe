@@ -89,6 +89,7 @@ import { getJSONFromRealmObject } from 'src/storage/realm/utils';
 import { restoreKeys, BitcoinNetwork, RgbLibErrors } from 'orbis1-sdk-rn';
 import axios from 'axios';
 import { backupRgbOnCloudWithBanners } from 'src/services/backup/rgbCloudBackup';
+import { restoreDownloadedRgbBackup } from '../backup/restoreDownloadedRgbBackup';
 
 const ECPair = ECPairFactory(ecc);
 
@@ -193,18 +194,18 @@ export class ApiHandler {
     rgbNodeConnectParams,
     rgbNodeInfo,
     authToken,
-    isRestore = false,
+    restoredWalletImage,
   }: {
     appName: string;
     pinMethod: PinMethod;
     passcode: '';
-    walletImage: ImageAsset;
+    walletImage?: ImageAsset;
     mnemonic: string;
     appType: AppType;
     rgbNodeConnectParams?: RgbNodeConnectParams;
     rgbNodeInfo?: NodeInfo;
     authToken: string;
-    isRestore?: boolean;
+    restoredWalletImage?: string;
   }) {
     Storage.set(Keys.SETUPAPP, true);
     Storage.set(Keys.PIN_METHOD, pinMethod);
@@ -283,9 +284,7 @@ export class ApiHandler {
             id: appID,
             publicId,
             appName,
-            walletImage: !isRestore
-              ? registerApp?.app?.imageUrl
-              : walletImage || '',
+            walletImage: restoredWalletImage ?? registerApp?.app?.imageUrl,
             primaryMnemonic,
             primarySeed: primarySeed.toString('hex'),
             imageEncryptionKey,
@@ -328,12 +327,13 @@ export class ApiHandler {
               date: new Date().toString(),
               title: `Initially installed ${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
             });
-            await ApiHandler.manageFcmVersionTopics();
-            const apiHandler = new ApiHandler(
+            new ApiHandler(
               rgbWallet,
               AppType.ON_CHAIN,
               registerApp?.app?.authToken,
             );
+            // The wallet is installed even if push registration is unavailable.
+            ApiHandler.manageFcmVersionTopics().catch(() => {});
           }
         } else if (
           appType === AppType.SUPPORTED_RLN ||
@@ -496,135 +496,99 @@ export class ApiHandler {
     mnemonic: string;
     filePath: string;
   }) {
+    await RGBServices.restore(mnemonic, filePath);
+    const seed = bip39.mnemonicToSeedSync(mnemonic);
+    const publicId = WalletUtilities.getFingerprintFromSeed(seed);
+    let data;
     try {
-      const restore = await RGBServices.restore(mnemonic, filePath);
-      if (restore.error) {
-        throw new Error(restore.error);
-      } else {
-        const seed = bip39.mnemonicToSeedSync(mnemonic);
-        const publicId = WalletUtilities.getFingerprintFromSeed(seed);
-        let data;
-        let isRestore = false;
-        try {
-          const res = await Relay.getAppImage(publicId.toLowerCase());
-          if (res.status) {
-            data = res.app;
-            isRestore = true;
-          }
-        } catch (error) {
-          console.log('🚀 ~ GetAppImage error:', error);
-        }
-        // @ts-ignore
-        await ApiHandler.setupNewApp({
-          appName: data?.name || '',
-          appType: AppType.ON_CHAIN,
-          pinMethod: PinMethod.DEFAULT,
-          passcode: '',
-          walletImage: data?.imageUrl || '',
-          mnemonic: mnemonic,
-          isRestore
-        });
-        dbManager.updateObjectByPrimaryId(
-          RealmSchema.VersionHistory,
-          'version',
-          `${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
-          {
-            title: `Restored ${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
-          },
-        );
-        // await ApiHandler.manageFcmVersionTopics();
-        await ApiHandler.restoreAppImage({
-          mnemonic,
-          settingsObject: data?.settingsObject,
-          roomsObject: data?.roomsObject,
-          tnxMetaObject: data?.tnxMetaObject,
-          invoicesObject: data?.invoicesObject,
-        });
+      const res = await Relay.getAppImage(publicId.toLowerCase());
+      if (res.status) {
+        data = res.app;
       }
     } catch (error) {
-      throw error;
+      console.log('🚀 ~ GetAppImage error:', error);
     }
+
+    await ApiHandler.setupNewApp({
+      appName: data?.name || '',
+      appType: AppType.ON_CHAIN,
+      pinMethod: PinMethod.DEFAULT,
+      passcode: '',
+      mnemonic,
+      authToken: '',
+      restoredWalletImage: data ? data.imageUrl || '' : undefined,
+    });
+    dbManager.updateObjectByPrimaryId(
+      RealmSchema.VersionHistory,
+      'version',
+      `${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
+      {
+        title: `Restored ${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
+      },
+    );
+    await ApiHandler.restoreAppImage({
+      mnemonic,
+      settingsObject: data?.settingsObject,
+      roomsObject: data?.roomsObject,
+      tnxMetaObject: data?.tnxMetaObject,
+      invoicesObject: data?.invoicesObject,
+    });
   }
 
   static async restoreApp(mnemonic: string) {
-    try {
-      const seed = bip39.mnemonicToSeedSync(mnemonic);
-      const publicId = WalletUtilities.getFingerprintFromSeed(seed);
-      const appID = crypto.createHash('sha256').update(publicId).digest('hex');
-      const backup = await Relay.getBackup(publicId.toLowerCase());
-      if (backup.node) {
-        ApiHandler.setupNewApp({
-          appName: backup?.app?.name || '',
-          appType: AppType.SUPPORTED_RLN,
-          pinMethod: PinMethod.DEFAULT,
-          passcode: '',
-          walletImage: backup?.app?.imageUrl || '',
-          rgbNodeConnectParams: {
-            authentication: backup.token,
-            nodeUrl: backup.apiUrl,
-            mnemonic: backup.node.mnemonic,
-            nodeId: backup.node.nodeId,
-            peerDNS: backup.peerDNS,
-          },
+    const seed = bip39.mnemonicToSeedSync(mnemonic);
+    const publicId = WalletUtilities.getFingerprintFromSeed(seed);
+    const backup = await Relay.getBackup(publicId.toLowerCase());
+    if (backup.node) {
+      await ApiHandler.setupNewApp({
+        appName: backup.app?.name || '',
+        appType: AppType.SUPPORTED_RLN,
+        pinMethod: PinMethod.DEFAULT,
+        passcode: '',
+        rgbNodeConnectParams: {
+          authentication: backup.token,
+          nodeUrl: backup.apiUrl,
           mnemonic: backup.node.mnemonic,
-          rgbNodeInfo: backup.nodeInfo,
-        });
-      } else if (backup.file) {
-        var path = RNFS.TemporaryDirectoryPath + `/${appID}.rgb_backup`;
-        const file = await ApiHandler.downloadFile({
-          fromUrl: backup.file,
-          toFile: path,
-        });
-        const restore = await RGBServices.restore(mnemonic, path);
-        await ApiHandler.setupNewApp({
-          appName: backup?.app?.name || '',
-          appType: AppType.ON_CHAIN,
-          pinMethod: PinMethod.DEFAULT,
-          passcode: '',
-          walletImage: backup?.app?.imageUrl || '',
-          mnemonic: mnemonic,
-          isRestore: true,
-        });
-        const { status, error } = await ApiHandler.makeWalletOnline();
-        if (!status) {
-          throw new Error(error);
-        }
-        await ApiHandler.refreshRgbWallet();
-        await ApiHandler.fetchPresetAssets();
-        await ApiHandler.viewUtxos();
-        dbManager.updateObjectByPrimaryId(
-          RealmSchema.VersionHistory,
-          'version',
-          `${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
-          {
-            title: `Restored ${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
-          },
-        );
-        await ApiHandler.restoreAppImage({
-          mnemonic,
-          settingsObject: backup.app?.settingsObject,
-          roomsObject: backup.app?.roomsObject,
-          tnxMetaObject: backup.app?.tnxMetaObject,
-          invoicesObject: backup.app?.invoicesObject,
-        });
-        // await ApiHandler.manageFcmVersionTopics();
-      } else {
-        throw new Error(backup.error);
-      }
-    } catch (error) {
-      if (error! instanceof Error) {
-        throw error;
-      }
+          nodeId: backup.node.nodeId,
+          peerDNS: backup.peerDNS,
+        },
+        mnemonic: backup.node.mnemonic,
+        rgbNodeInfo: backup.nodeInfo as NodeInfo,
+        authToken: backup.app?.authToken,
+      });
+    } else if (backup.file) {
+      await restoreDownloadedRgbBackup(backup.file, mnemonic);
+      await ApiHandler.setupNewApp({
+        appName: backup.app?.name || '',
+        appType: AppType.ON_CHAIN,
+        pinMethod: PinMethod.DEFAULT,
+        passcode: '',
+        mnemonic,
+        authToken: '',
+        restoredWalletImage: backup.app?.imageUrl || '',
+      });
+      // Home reconnects and refreshes the installed wallet. A sync failure
+      // here would send onboarding back through native backup restoration.
+      dbManager.updateObjectByPrimaryId(
+        RealmSchema.VersionHistory,
+        'version',
+        `${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
+        {
+          title: `Restored ${DeviceInfo.getVersion()}(${DeviceInfo.getBuildNumber()})`,
+        },
+      );
+      await ApiHandler.restoreAppImage({
+        mnemonic,
+        settingsObject: backup.app?.settingsObject,
+        roomsObject: backup.app?.roomsObject,
+        tnxMetaObject: backup.app?.tnxMetaObject,
+        invoicesObject: backup.app?.invoicesObject,
+      });
+    } else {
+      throw new Error(
+        backup.error || 'Could not recover the wallet. Please try again.',
+      );
     }
-  }
-
-  static async downloadFile({ ...obj }: RNFS.DownloadFileOptionsT) {
-    const { promise } = RNFS.downloadFile({
-      progressDivider: 100,
-      progressInterval: 5000,
-      ...obj,
-    });
-    return promise;
   }
 
   static async biometricLogin(signature: string) {
@@ -676,8 +640,7 @@ export class ApiHandler {
 
   static async loginWithPin(pin: string) {
     try {
-      const hash = hash512(pin);
-      const key = decrypt(hash, await SecureStore.fetch(hash));
+      const key = await ApiHandler.verifyPin(pin);
       const uint8array = stringToArrayBuffer(key);
       await dbManager.initializeRealm(uint8array);
       const rgbWallet: RGBWallet = await dbManager.getObjectByIndex(

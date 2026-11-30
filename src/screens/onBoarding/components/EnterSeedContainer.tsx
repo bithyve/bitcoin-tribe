@@ -202,7 +202,11 @@ function EnterSeedContainer() {
             navigation.navigate(NavigationRoutes.IMPORTRGBBACKUP, { mnemonic });
           } else {
             setVisibleLoader(false);
-            Toast(`${error.message}`, true);
+            const reason = error instanceof Error && error.message;
+            Toast(
+              reason || 'Could not recover the wallet. Please try again.',
+              true,
+            );
           }
         }
       } else {
@@ -324,6 +328,7 @@ function EnterSeedContainer() {
         </ScrollView>
       ) : null}
       <Buttons
+        disabled={visibleLoader || isLoading}
         primaryOnPress={() => {
           setVisibleLoader(true);
           setTimeout(() => {

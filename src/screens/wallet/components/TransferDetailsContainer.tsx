@@ -27,7 +27,7 @@ import config from 'src/utils/config';
 import { NetworkType } from 'src/services/wallets/enums';
 import { NavigationRoutes } from 'src/navigation/NavigationRoutes';
 import ElectrumClient from 'src/services/electrum/client';
-import { useObject } from '@realm/react';
+import useAssetById from 'src/hooks/useAssetById';
 import { isGasFreeTransaction } from 'src/utils/gasFreeTransactions';
 
 type WalletTransactionsProps = {
@@ -50,10 +50,14 @@ function TransferDetailsContainer(props: WalletTransactionsProps) {
   const rgbReceiveUtxo = dbManager.getCollection(
     RealmSchema.ReceiveUTXOData,
   ) as unknown as receiveUTXOData[];
-  const transfer = useObject<Asset>(schema, assetId).transactions.find(
-    item => item.txid === transaction?.txid,
-  );
-  const asset = useObject<Asset>(schema, assetId);
+  const asset = useAssetById(schema, assetId);
+  const transfer =
+    asset?.transactions.find(
+      item =>
+        item.txid === transaction.txid &&
+        item.kind === transaction.kind &&
+        (item.txid || item.batchTransferIdx === transaction.batchTransferIdx),
+    ) ?? transaction;
   const precision = asset?.precision || 0;
   const ticker = asset?.ticker || '';
   const [mismatchError, setMismatchError] = useState(false);

@@ -129,7 +129,11 @@ function HomeScreen() {
 
   useEffect(() => {
     const initializeWalletOnline = async () => {
-      if(isWalletOnline === WalletOnlineStatus.Online) return
+      if (isWalletOnline === WalletOnlineStatus.Online) {
+        setWalletOnline(true);
+        refreshRgbWallet.mutate();
+        return;
+      }
       try {
         setIsWalletOnline(WalletOnlineStatus.InProgress);
         const response = await ApiHandler.makeWalletOnline();

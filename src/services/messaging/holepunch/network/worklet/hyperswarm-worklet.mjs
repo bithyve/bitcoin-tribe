@@ -553,7 +553,6 @@ async function initializeWorklet() {
 
     // Get seed and discovery key from React Native (passed as arguments)
     const seed = normalizeSeedArg(Bare.argv[0]);
-    console.log('seed', seed.toString('hex'))
     state.discoveryKey = Bare.argv[1];
     console.log('[Worklet] ✅ Seed and discovery key received from React Native');
     console.log('[Worklet] 🔐 Using normalized seed length:', seed.byteLength);

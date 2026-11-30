@@ -42,7 +42,7 @@ function TransferDetails({ route, navigation }) {
     if (transaction.kind.toUpperCase() === TransferKind.SEND) {
       return transaction?.requestedAssignment?.amount;
     }
-    return transaction?.assignments[0]?.amount;
+    return transaction?.assignments?.[0]?.amount;
   }, [transaction]);
   
   useEffect(() => {

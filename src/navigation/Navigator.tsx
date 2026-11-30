@@ -1,5 +1,8 @@
 import * as React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  useNavigationContainerRef,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import Splash from 'src/screens/splash/Splash';
 import WalletSetupOption from 'src/screens/onBoarding/WalletSetupOption';
@@ -14,6 +17,7 @@ import LanguageAndCurrency from 'src/screens/settings/LanguageAndCurrency';
 import HomeTabs from './tabNavigation/HomeTabs';
 import { NavigationRoutes } from './NavigationRoutes';
 import { AppStackParams } from './types';
+import { subscribeToWalletSessionLock } from './walletSessionLock';
 import WalletSettings from 'src/screens/wallet/WalletSettings';
 import EditWalletProfile from 'src/screens/wallet/EditWalletProfile';
 import AppBackup from 'src/screens/settings/AppBackup';
@@ -63,7 +67,8 @@ import OnchainLearnMore from 'src/screens/onBoarding/OnchainLearnMore';
 import LNLearnMore from 'src/screens/onBoarding/LNLearnMore';
 import SupportLearnMore from 'src/screens/onBoarding/SupportLearnMore';
 import { Keys } from 'src/storage';
-import { useMMKVBoolean } from 'react-native-mmkv';
+import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
+import { AppContext } from 'src/contexts/AppContext';
 import { useTheme } from 'react-native-paper';
 import { AppTheme } from 'src/theme';
 import IssueCollectible from 'src/screens/collectiblesCoins/IssueCollectible';
@@ -419,10 +424,42 @@ function AppStack() {
 function Navigator() {
   const Stack = createNativeStackNavigator<AppStackParams>();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
+  const [pinMethod] = useMMKVString(Keys.PIN_METHOD);
+  const { key, setKey } = React.useContext(AppContext);
+  const navigationRef = useNavigationContainerRef<AppStackParams>();
   const theme: AppTheme = useTheme();
+  const isUnlocked = Boolean(key);
+
+  React.useEffect(() => {
+    if (!isUnlocked) {
+      return undefined;
+    }
+
+    return subscribeToWalletSessionLock(pinMethod, () => {
+      if (!navigationRef.isReady()) {
+        return;
+      }
+      const rootState = navigationRef.getRootState();
+      if (rootState?.routes[rootState.index]?.name !== NavigationRoutes.APPSTACK) {
+        return;
+      }
+
+      setKey(null);
+      navigationRef.resetRoot({
+        index: 0,
+        routes: [
+          {
+            name: NavigationRoutes.LOGINSTACK,
+            state: { routes: [{ name: NavigationRoutes.LOGIN }] },
+          },
+        ],
+      });
+    });
+  }, [isUnlocked, navigationRef, pinMethod, setKey]);
 
   return (
     <NavigationContainer
+      ref={navigationRef}
       linking={{
         prefixes: ['tribe://'],
         config: {
@@ -442,7 +479,7 @@ function Navigator() {
           text: '',
         },
       }}>
-      <BannerMarquee/>
+      {isUnlocked && <BannerMarquee />}
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen
           name={NavigationRoutes.LOGINSTACK}

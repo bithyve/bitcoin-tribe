@@ -41,43 +41,37 @@ function WalletTransactionList({
   const theme: AppTheme = useTheme();
   const app: TribeApp = realmUseQuery(RealmSchema.TribeApp)[0];
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
-  const styles = getStyles(theme);
   const { translations } = useContext(LocalizationContext);
   const walletStrings = translations.wallet;
   const [refreshing, setRefreshing] = useState(false);
   const wallet: Wallet = useWallets({}).wallets[0];
-  const walletRefreshMutation = useMutation(ApiHandler.refreshWallets);
+  const { mutate: refreshWallet, isLoading, status } = useMutation(() =>
+    ApiHandler.refreshWallets({ wallets: [wallet], metaData: null }),
+  );
+  const refreshOnFocus = autoRefresh ?? (app?.appType === AppType.ON_CHAIN);
+  const hasWallet = Boolean(wallet);
 
   const pullDownToRefresh = () => {
     setRefreshing(true);
-    walletRefreshMutation.mutate({
-      wallets: [wallet],
-    });
+    refreshWallet();
     setTimeout(() => setRefreshing(false), 2000);
   };
 
   useEffect(() => {
-    if (autoRefresh && isFocused) {
-      walletRefreshMutation.mutate({
-        wallets: [wallet],
-      });
+    if (refreshOnFocus && isFocused && hasWallet) {
+      refreshWallet();
     }
-  }, [autoRefresh && isFocused]);
+  }, [refreshOnFocus, isFocused, hasWallet, refreshWallet]);
 
   useEffect(() => {
-    if (walletRefreshMutation.status === 'success') {
-      // Toast(walletStrings.walletRefreshMsg, true);
-    } else if (walletRefreshMutation.status === 'error') {
+    if (status === 'error') {
       Toast(walletStrings.failRefreshWallet, true);
     }
-  }, [walletRefreshMutation]);
+  }, [status, walletStrings.failRefreshWallet]);
 
-  const FooterComponent = () => {
-    return <View style={styles.footer} />;
-  };
   return (
     <View>
-      {walletRefreshMutation.isLoading && !refreshing ? (
+      {isLoading && !refreshing ? (
         <LoadingSpinner />
       ) : null}
       <FlatList
@@ -98,7 +92,7 @@ function WalletTransactionList({
             />
           )
         }
-        ListFooterComponent={FooterComponent}
+        ListFooterComponent={<View style={styles.footer} />}
         renderItem={({ item }) => (
           <WalletTransactions
             transId={item.transactionKind || item.txid}
@@ -135,22 +129,16 @@ function WalletTransactionList({
     </View>
   );
 }
-const getStyles = (theme: AppTheme) =>
-  StyleSheet.create({
-    container: {
-      height: '100%',
-      marginVertical: hp(5),
-    },
-    emptyStateContainer: {
-      marginTop: '20%',
-    },
-    refreshLoader: {
-      alignSelf: 'center',
-      width: 100,
-      height: 100,
-    },
-    footer: {
-      height: windowHeight * 0.4,
-    },
-  });
+const styles = StyleSheet.create({
+  container: {
+    height: '100%',
+    marginVertical: hp(5),
+  },
+  emptyStateContainer: {
+    marginTop: '20%',
+  },
+  footer: {
+    height: windowHeight * 0.4,
+  },
+});
 export default WalletTransactionList;

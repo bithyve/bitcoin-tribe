@@ -1,4 +1,4 @@
-import { Platform, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import React, { useContext, useEffect, useState } from 'react';
 import ScreenContainer from 'src/components/ScreenContainer';
 import AppHeader from 'src/components/AppHeader';
@@ -7,7 +7,12 @@ import { AppTheme } from 'src/theme';
 import { useTheme } from 'react-native-paper';
 import ImportBackup from 'src/assets/images/import_rgb_backup.svg';
 import { hp } from 'src/constants/responsive';
-import { keepLocalCopy, pick } from '@react-native-documents/picker';
+import {
+  errorCodes,
+  isErrorWithCode,
+  keepLocalCopy,
+  pick,
+} from '@react-native-documents/picker';
 import UploadFile from 'src/assets/images/uploadFile.svg';
 import UploadAssetFileButton from '../collectiblesCoins/components/UploadAssetFileButton';
 import UploadFileLight from 'src/assets/images/uploadFile_light.svg';
@@ -35,11 +40,11 @@ const styles = StyleSheet.create({
 
 const ImportRgbBackup = () => {
   const { translations } = useContext(LocalizationContext);
-  const { onBoarding, common } = translations;
+  const { onBoarding } = translations;
   const theme: AppTheme = useTheme();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const [visibleLoader, setVisibleLoader] = useState(false);
-  const { mutateAsync, status, isLoading, error } = useMutation(
+  const { mutate, status, isLoading, error } = useMutation(
     ApiHandler.restoreWithBackupFile,
   );
   const route = useRoute();
@@ -72,29 +77,40 @@ const ImportRgbBackup = () => {
   }, [status]);
 
   const pickFile = async () => {
-    const file = await pick({
-      transitionStyle: 'flipHorizontal',
-      mode: 'import',
-      allowMultiSelection: false,
-    });
-    const [res] = await keepLocalCopy({
-      files: [
-        {
-          uri: file[0].uri,
-          fileName: file[0].name,
-        },
-      ],
-      destination: 'documentDirectory',
-    });
-    if ( res && file[0].name.split(".")[1] =='rgb_backup') {
+    if (isLoading || visibleLoader) return;
+    try {
+      const [file] = await pick({
+        transitionStyle: 'flipHorizontal',
+        mode: 'import',
+        allowMultiSelection: false,
+      });
+      if (!file?.name?.toLowerCase().endsWith('.rgb_backup')) {
+        Toast('Invalid RGB backup file', true);
+        return;
+      }
+
+      const [copy] = await keepLocalCopy({
+        files: [{ uri: file.uri, fileName: file.name }],
+        destination: 'documentDirectory',
+      });
+      if (copy?.status !== 'success') {
+        Toast('Could not open the RGB backup file. Please try again.', true);
+        return;
+      }
+
       setVisibleLoader(true);
-       mutateAsync({
-         mnemonic: route.params.mnemonic,
-         filePath: res.localUri.replace('file://', ''),
-       });
-    } else {
-      setVisibleLoader(false);
-      Toast('Invalid RGB backup file', true);
+      mutate({
+        mnemonic: route.params.mnemonic,
+        filePath: copy.localUri.replace(/^file:\/\//, ''),
+      });
+    } catch (pickerError) {
+      if (
+        isErrorWithCode(pickerError) &&
+        pickerError.code === errorCodes.OPERATION_CANCELED
+      ) {
+        return;
+      }
+      Toast('Could not open the RGB backup file. Please try again.', true);
     }
   };
 
