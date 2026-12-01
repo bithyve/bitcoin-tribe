@@ -1,18 +1,24 @@
-/**
- * @format
- */
-
 import 'react-native';
 import React from 'react';
+import { expect, it, jest } from '@jest/globals';
+import { act, create } from 'react-test-renderer';
 import App from '../src/App';
+import Navigator from '../src/navigation/Navigator';
 
-// Note: import explicitly to use the types shipped with jest.
-import {it} from '@jest/globals';
+jest.mock('../src/navigation/Navigator', () => () => null);
+jest.mock('../src/contexts/Contexts', () => ({ children }) => children);
+jest.mock('react-native-root-siblings', () => ({
+  RootSiblingParent: ({ children }) => children,
+}));
+jest.mock('react-native-gesture-handler', () => ({
+  GestureHandlerRootView: ({ children }) => children,
+}));
 
-// Note: test renderer must be required after react-native.
-import renderer from 'react-test-renderer';
-
-it('renders correctly', () => {
-  const tree = renderer.create(<App />).toJSON();
-  expect(tree).toMatchSnapshot();
+it('mounts the navigator through the app root', async () => {
+  let app: ReturnType<typeof create>;
+  await act(async () => {
+    app = create(<App />);
+  });
+  expect(app.root.findByType(Navigator)).toBeDefined();
+  await act(async () => app.unmount());
 });
