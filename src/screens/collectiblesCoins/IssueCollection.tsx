@@ -213,13 +213,10 @@ function IssueCollection() {
     }
   };
 
-  const issueCollection = async () => {
+  const issueCollection = async (payFee?: () => Promise<void>) => {
     setLoading(true);
     let result;
     try {
-      if (colorable.length === 0 && !(await ApiHandler.createUtxos())) {
-        throw new Error(assets.failedToCreateCollection);
-      }
       const issue = () =>
         ApiHandler.issueNewCollection({
           name: collectionName,
@@ -249,6 +246,12 @@ function IssueCollection() {
               ios: collectionImage.replace('file://', ''),
             }),
           ],
+          prepareForIssuance: async () => {
+            await payFee?.();
+            if (colorable.length === 0 && !(await ApiHandler.createUtxos())) {
+              throw new Error(assets.failedToCreateCollection);
+            }
+          },
         });
       result = await (colorable.length === 0
         ? issue()
@@ -293,7 +296,8 @@ function IssueCollection() {
     if (!beginAssetIssuance(issuing)) return;
     setPaying(true);
     try {
-      if (!feePaid.current) {
+      await issueCollection(async () => {
+        if (feePaid.current) return;
         const totalFee = isVerification
           ? fees.issuanceFee.fee + fees.collectionFee.fee
           : fees.collectionFee.fee;
@@ -316,12 +320,7 @@ function IssueCollection() {
         if (!response?.txid) throw new Error(assets.failedToCreateCollection);
         feePaid.current = true;
         logCustomEvent(events.CREATED_COLLECTION);
-      }
-      await issueCollection();
-    } catch (error) {
-      issuing.current = false;
-      setShowPayment(false);
-      Toast(error?.message || assets.failedToCreateCollection, true);
+      });
     } finally {
       setPaying(false);
     }

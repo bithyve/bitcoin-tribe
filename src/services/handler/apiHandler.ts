@@ -92,6 +92,10 @@ import { backupRgbOnCloudWithBanners } from 'src/services/backup/rgbCloudBackup'
 import { restoreDownloadedRgbBackup } from '../backup/restoreDownloadedRgbBackup';
 import { requestReceiveInvoice } from '../rgb/requestReceiveInvoice';
 import { finishIssuedAsset } from '../rgb/assetIssuance';
+import {
+  issuanceRequestKey,
+  issueWithRegistrationReceipt,
+} from '../rgb/assetIssuanceReceipt';
 
 const ECPair = ECPairFactory(ecc);
 
@@ -1922,6 +1926,7 @@ export class ApiHandler {
       const asset =
         schema === RealmSchema.Coin || schema === RealmSchema.IFA
           ? {
+              ...(schema === RealmSchema.Coin ? localAsset : {}),
               ...(await RGBServices.getRgbAssetMetaData(
                 response.assetId,
                 ApiHandler.appType,
@@ -1939,6 +1944,17 @@ export class ApiHandler {
     });
   }
 
+  private static getIssuanceRequestKey(
+    kind: string,
+    request: (string | number | boolean)[],
+  ) {
+    const appId = Storage.get(Keys.APPID);
+    if (typeof appId !== 'string' || !appId) {
+      throw new Error('Open your wallet again before issuing an asset.');
+    }
+    return issuanceRequestKey(appId, config.NETWORK_TYPE, kind, request);
+  }
+
   static async issueNewCoin({
     name,
     ticker,
@@ -1950,23 +1966,32 @@ export class ApiHandler {
     supply: string;
     precision: number;
   }) {
-    const response = ApiHandler.parseAssetResponse(
-      await RGBServices.issueAssetNia(
-        ticker,
-        name,
-        supply,
-        precision,
-        ApiHandler.appType,
-        ApiHandler.api,
-      ),
-    );
-    return response?.assetId
-      ? ApiHandler.registerIssuedAsset(
-          response,
+    const key = ApiHandler.getIssuanceRequestKey(RealmSchema.Coin, [
+      ticker,
+      name,
+      supply,
+      precision,
+    ]);
+    return issueWithRegistrationReceipt(
+      key,
+      async () =>
+        ApiHandler.parseAssetResponse(
+          await RGBServices.issueAssetNia(
+            ticker,
+            name,
+            supply,
+            precision,
+            ApiHandler.appType,
+            ApiHandler.api,
+          ),
+        ),
+      issued =>
+        ApiHandler.registerIssuedAsset(
+          { ...issued, name: issued.name ?? name },
           RealmSchema.Coin,
           ServiceFeeType.REGISTER_ASSET_FEE,
-        )
-      : response;
+        ),
+    );
   }
 
   static async issueIFA({
@@ -2145,6 +2170,7 @@ export class ApiHandler {
     isFixedSupply,
     mediaFilePath,
     attachmentsFilePaths,
+    prepareForIssuance,
   }: {
     name: string;
     ticker?: string;
@@ -2153,32 +2179,60 @@ export class ApiHandler {
     isFixedSupply: boolean;
     mediaFilePath: string;
     attachmentsFilePaths: string[];
+    prepareForIssuance?: () => Promise<void>;
   }) {
-    const collectionId = uuidv4().split('-')[0];
-    const slug = DeepLinking.buildUrl(DeepLinkFeature.COLLECTION, {
-      id: collectionId,
-      no: totalSupplyAmt,
-      fxd: isFixedSupply,
-    }, DeepLinkType.APP_LINK);
-    const response = ApiHandler.parseAssetResponse(
-      await RGBServices.issueAssetUda(
-        name,
-        ticker,
-        details.trim() + ' ' + slug,
-        mediaFilePath,
-        attachmentsFilePaths,
-        ApiHandler.appType,
-        ApiHandler.api,
+    // Picker paths can change after a restart even for the same media.
+    const mediaHashes = await Promise.all(
+      [mediaFilePath, ...attachmentsFilePaths].map(path =>
+        path ? RNFS.hash(path.replace(/^file:\/\//, ''), 'sha256') : '',
       ),
     );
-    if (!response?.assetId) return response;
+    const key = ApiHandler.getIssuanceRequestKey(RealmSchema.Collection, [
+      name,
+      ticker,
+      details.trim(),
+      totalSupplyAmt,
+      isFixedSupply,
+      ...mediaHashes,
+    ]);
+    return issueWithRegistrationReceipt(
+      key,
+      async () => {
+        await prepareForIssuance?.();
+        const collectionId = uuidv4().split('-')[0];
+        const slug = DeepLinking.buildUrl(
+          DeepLinkFeature.COLLECTION,
+          { id: collectionId, no: totalSupplyAmt, fxd: isFixedSupply },
+          DeepLinkType.APP_LINK,
+        );
+        const response = ApiHandler.parseAssetResponse(
+          await RGBServices.issueAssetUda(
+            name,
+            ticker,
+            details.trim() + ' ' + slug,
+            mediaFilePath,
+            attachmentsFilePaths,
+            ApiHandler.appType,
+            ApiHandler.api,
+          ),
+        );
+        return response?.assetId
+          ? { assetId: response.assetId, collectionId }
+          : response;
+      },
+      ({ assetId, collectionId }) =>
+        ApiHandler.registerIssuedCollection(assetId, collectionId),
+    );
+  }
 
+  private static registerIssuedCollection(assetId: string, collectionId?: string) {
     const issued = {
-      assetId: response.assetId as string,
+      assetId,
       collectionId,
       collection: undefined as Collection | undefined,
     };
     return finishIssuedAsset(issued, async () => {
+      if (!collectionId) return false;
       await ApiHandler.refreshRgbWallet();
       const app = dbManager.getObjectByIndex<TribeApp>(
         RealmSchema.TribeApp,
