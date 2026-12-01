@@ -22,6 +22,7 @@ import {
   type GasFreeTransferRequest,
   type GasFreeTransferResult,
   type AssetIfa,
+  type Assets,
   restoreKeys,
 } from 'orbis1-sdk-rn';
 import { NetworkType } from '../wallets/enums';
@@ -245,6 +246,19 @@ export default class RGBServices {
     return txns;
   };
 
+  static listNativeAssets = (): Promise<Assets> =>
+    RGBServices.RGBWallet.listAssets([
+      AssetSchema.NIA,
+      AssetSchema.CFA,
+      AssetSchema.UDA,
+      AssetSchema.IFA,
+    ]);
+
+  static hasNativeIssuance = async (assetId: string) =>
+    (await RGBServices.RGBWallet.listTransfers(assetId)).some(
+      (transfer: Transfer) => transfer.kind === 'ISSUANCE',
+    );
+
   static syncRgbAssets = async (appType: AppType, api: RLNNodeApiServices) => {
     if (appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN) {
       await api.refreshtransfers({ skip_sync: false });
@@ -259,13 +273,7 @@ export default class RGBServices {
       }
     } else {
       await RGBServices.RGBWallet.sync();
-      const assets = await RGBServices.RGBWallet.listAssets([
-        AssetSchema.NIA,
-        AssetSchema.CFA,
-        AssetSchema.UDA,
-        AssetSchema.IFA,
-      ]);
-      return assets;
+      return RGBServices.listNativeAssets();
     }
   };
 

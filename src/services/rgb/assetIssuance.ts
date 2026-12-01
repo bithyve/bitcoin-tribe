@@ -34,21 +34,29 @@ export async function finishIssuedAsset<T extends { assetId: string }>(
   }
 }
 
+export function isIssuanceAllocationResult(result?: IssuanceResponse) {
+  return (
+    !result?.assetId &&
+    (result?.error === 'Insufficient sats for RGB' ||
+      result?.name === 'NoAvailableUtxos')
+  );
+}
+
+export function isIssuanceAllocationError(error: unknown) {
+  return (
+    (error as { code?: string } | null)?.code === 'InsufficientAllocationSlots'
+  );
+}
+
 export async function issueWithUtxoRetry<T extends IssuanceResponse>(
   issue: () => Promise<T>,
   createUtxos: () => Promise<unknown>,
 ) {
   try {
     const result = await issue();
-    if (
-      result?.assetId ||
-      (result?.error !== 'Insufficient sats for RGB' &&
-        result?.name !== 'NoAvailableUtxos')
-    ) {
-      return result;
-    }
+    if (!isIssuanceAllocationResult(result)) return result;
   } catch (error) {
-    if (error?.code !== 'InsufficientAllocationSlots') throw error;
+    if (!isIssuanceAllocationError(error)) throw error;
   }
 
   if (!(await createUtxos())) {

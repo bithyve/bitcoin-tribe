@@ -161,6 +161,8 @@ const { v4 } = require('uuid');
 const { Keys, Storage } = require('src/storage');
 const imagePicker = require('react-native-image-crop-picker');
 
+let fixtureWalletNumber = 0;
+
 function resetFixture(paidCollection) {
   Storage.clearAll();
   let selectedImage = 0;
@@ -170,7 +172,8 @@ function resetFixture(paidCollection) {
       path: 'file:///mock-crop-' + role + '-' + ++selectedImage + '.png',
     };
   });
-  Storage.set(Keys.APPID, 'fixture-app');
+  const appId = `fixture-app-${++fixtureWalletNumber}`;
+  Storage.set(Keys.APPID, appId);
   Storage.set(
     Keys.SERVICE_FEE,
     JSON.stringify({
@@ -194,7 +197,7 @@ function resetFixture(paidCollection) {
   db.getObjectByIndex.mockImplementation(schema => {
     if (schema === RealmSchema.RgbWallet) return { utxos: [freeOutput] };
     if (schema === RealmSchema.TribeApp)
-      return { id: 'fixture-app', authToken: 'fixture-token' };
+      return { id: appId, authToken: 'fixture-token' };
     if (schema === RealmSchema.Wallet) return { specs: { transactions: [] } };
     return undefined;
   });
@@ -232,6 +235,7 @@ function resetFixture(paidCollection) {
     listAssets: jest.fn(async () =>
       JSON.parse(JSON.stringify(nativeInventory)),
     ),
+    listTransfers: jest.fn(async () => [{ kind: 'ISSUANCE' }]),
     issueAssetNia: jest.fn(async (ticker, name, precision, amounts) => {
       const asset = {
         assetId: 'fixture-coin-' + (nativeInventory.nia.length + 1),
@@ -347,7 +351,7 @@ it.each([
     );
     expect(wallet[nativeMethod]).toHaveBeenCalledTimes(1);
     expect(wallet.sync).toHaveBeenCalledTimes(1);
-    expect(wallet.listAssets).not.toHaveBeenCalled();
+    expect(wallet.listAssets).toHaveBeenCalledTimes(1);
     expect(Relay[registration]).not.toHaveBeenCalled();
     expect(stored.get(schema)).toBeUndefined();
     const receipts = JSON.parse(Storage.get(Keys.RGB_ISSUANCE_RECEIPTS));
@@ -382,3 +386,145 @@ it.each([
     await act(async () => reopened.unmount());
   },
 );
+
+function restartIssuanceHandler(wallet) {
+  jest.doMock('src/storage', () => ({ Keys, Storage }));
+  jest.doMock('src/storage/realm/dbManager', () => db);
+  jest.doMock('src/services/relay', () => Relay);
+  jest.doMock('uuid', () => ({ v4 }));
+  let restartedHandler;
+  jest.isolateModules(() => {
+    restartedHandler = require('src/services/handler/apiHandler').ApiHandler;
+    const restartedServices = require('src/services/rgb/RGBServices').default;
+    restartedServices.RGBWallet = wallet;
+    restartedServices.getRgbAssetMetaData = RGBServices.getRgbAssetMetaData;
+  });
+  restartedHandler.app = ApiHandler.app;
+  restartedHandler.appType = ApiHandler.appType;
+  restartedHandler.backup = jest.fn(async () => {});
+  restartedHandler.updateAssetVerificationStatus = jest.fn();
+  restartedHandler.getAssetTransactions = jest.fn(async () => []);
+  return restartedHandler;
+}
+
+const coinRequest = {
+  name: 'Restart QA',
+  ticker: 'RQA',
+  supply: '10',
+  precision: 0,
+};
+
+it.each([
+  ['coin', 'issueAssetNia', RealmSchema.Coin, 'registerAsset'],
+  ['collection', 'issueAssetUda', RealmSchema.Collection, 'registerCollection'],
+])(
+  'recovers %s issuance when the native bridge reply is lost',
+  async (kind, method, schema, registration) => {
+    const { wallet, stored } = resetFixture(false);
+    const prepare = jest.fn(async () => {});
+    const issue = api =>
+      kind === 'coin'
+        ? api.issueNewCoin(coinRequest)
+        : api.issueNewCollection({
+            name: 'Restart QA',
+            ticker: 'TCOLP',
+            details: 'Mock metadata',
+            totalSupplyAmt: 10,
+            isFixedSupply: true,
+            mediaFilePath: '/mock-crop-cover-1.png',
+            attachmentsFilePaths: ['/mock-crop-attachment-2.png'],
+            prepareForIssuance: prepare,
+          });
+    wallet.sync.mockReset().mockResolvedValue(undefined);
+    const completeNativeSideEffect = wallet[method].getMockImplementation();
+    wallet[method].mockImplementationOnce(async (...args) => {
+      await completeNativeSideEffect(...args);
+      return new Promise(() => {});
+    });
+
+    await act(async () => {
+      issue(ApiHandler);
+    });
+    const originalId = 'fixture-' + kind + '-1';
+    expect(wallet[method]).toHaveBeenCalledTimes(1);
+    expect(Relay[registration]).not.toHaveBeenCalled();
+    const [intent] = Object.values(
+      JSON.parse(Storage.get(Keys.RGB_ISSUANCE_RECEIPTS)),
+    );
+    expect(intent).toMatchObject({ previousAssetIds: [] });
+    expect(intent.assetId).toBeUndefined();
+    if (kind === 'collection') expect(intent.collectionId).toBe('fixtureA');
+
+    // Discard the JavaScript module state while keeping the wallet and storage.
+    const restartedHandler = restartIssuanceHandler(wallet);
+    await restartedHandler.refreshRgbWallet();
+    expect(stored.get(schema).map(asset => asset.assetId)).toEqual([
+      originalId,
+    ]);
+
+    await expect(issue(restartedHandler)).resolves.toMatchObject({
+      assetId: originalId,
+      registrationUnconfirmed: false,
+    });
+    expect(wallet[method]).toHaveBeenCalledTimes(1);
+    expect(wallet.listTransfers).toHaveBeenCalledWith(originalId);
+    expect(Relay[registration]).toHaveBeenCalledTimes(1);
+    expect(Relay[registration].mock.calls[0][1].assetId).toBe(originalId);
+    expect(stored.get(schema).map(asset => asset.assetId)).toEqual([
+      originalId,
+    ]);
+    expect(prepare).toHaveBeenCalledTimes(kind === 'collection' ? 1 : 0);
+    expect(JSON.parse(Storage.get(Keys.RGB_ISSUANCE_RECEIPTS))).toEqual({});
+  },
+);
+
+it.each([
+  ['no new matching asset', 0, 'ISSUANCE'],
+  ['multiple matching assets', 2, 'ISSUANCE'],
+  ['incoming transfer, without issuance evidence', 1, 'RECEIVE_BLIND'],
+])(
+  'declines to mint again after a lost reply with %s',
+  async (_, matches, transferKind) => {
+    const { wallet } = resetFixture(false);
+    const completeNativeSideEffect =
+      wallet.issueAssetNia.getMockImplementation();
+    wallet.listTransfers.mockResolvedValue([{ kind: transferKind }]);
+    wallet.issueAssetNia.mockImplementationOnce(async (...args) => {
+      for (let i = 0; i < matches; i++) {
+        await completeNativeSideEffect(...args);
+      }
+      return new Promise(() => {});
+    });
+    await act(async () => {
+      ApiHandler.issueNewCoin(coinRequest);
+    });
+
+    await expect(
+      restartIssuanceHandler(wallet).issueNewCoin(coinRequest),
+    ).rejects.toThrow('An earlier issuance is unresolved');
+    expect(wallet.issueAssetNia).toHaveBeenCalledTimes(1);
+    expect(Relay.registerAsset).not.toHaveBeenCalled();
+  },
+);
+
+it('permits the existing allocation retry after an explicit pre-issuance error', async () => {
+  const { wallet } = resetFixture(false);
+  wallet.sync.mockReset().mockResolvedValue(undefined);
+  wallet.issueAssetNia.mockRejectedValueOnce(
+    Object.assign(new Error('No allocation slots'), {
+      code: 'InsufficientAllocationSlots',
+    }),
+  );
+  const createUtxos = jest.fn(async () => true);
+  const { issueWithUtxoRetry } = require('src/services/rgb/assetIssuance');
+
+  await expect(
+    issueWithUtxoRetry(() => ApiHandler.issueNewCoin(coinRequest), createUtxos),
+  ).resolves.toMatchObject({
+    assetId: 'fixture-coin-1',
+    registrationUnconfirmed: false,
+  });
+  expect(createUtxos).toHaveBeenCalledTimes(1);
+  expect(wallet.issueAssetNia).toHaveBeenCalledTimes(2);
+  expect(Relay.registerAsset).toHaveBeenCalledTimes(1);
+});

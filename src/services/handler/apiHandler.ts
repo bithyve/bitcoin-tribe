@@ -91,7 +91,10 @@ import axios from 'axios';
 import { backupRgbOnCloudWithBanners } from 'src/services/backup/rgbCloudBackup';
 import { restoreDownloadedRgbBackup } from '../backup/restoreDownloadedRgbBackup';
 import { requestReceiveInvoice } from '../rgb/requestReceiveInvoice';
-import { finishIssuedAsset } from '../rgb/assetIssuance';
+import {
+  finishIssuedAsset,
+  requireRgbIssuanceAmount,
+} from '../rgb/assetIssuance';
 import {
   issuanceRequestKey,
   issueWithRegistrationReceipt,
@@ -1955,6 +1958,22 @@ export class ApiHandler {
     return issuanceRequestKey(appId, config.NETWORK_TYPE, kind, request);
   }
 
+  private static async findRecoveredIssuance<T extends { assetId: string }>(
+    assets: T[],
+    previousAssetIds: string[],
+    matchesRequest: (asset: T) => boolean,
+  ) {
+    const candidates = assets.filter(
+      asset =>
+        !previousAssetIds.includes(asset.assetId) && matchesRequest(asset),
+    );
+    if (candidates.length !== 1) return undefined;
+    const [candidate] = candidates;
+    return (await RGBServices.hasNativeIssuance(candidate.assetId))
+      ? candidate
+      : undefined;
+  }
+
   static async issueNewCoin({
     name,
     ticker,
@@ -1966,6 +1985,7 @@ export class ApiHandler {
     supply: string;
     precision: number;
   }) {
+    const amount = requireRgbIssuanceAmount(supply);
     const key = ApiHandler.getIssuanceRequestKey(RealmSchema.Coin, [
       ticker,
       name,
@@ -1991,6 +2011,30 @@ export class ApiHandler {
           RealmSchema.Coin,
           ServiceFeeType.REGISTER_ASSET_FEE,
         ),
+      {
+        recovery:
+          ApiHandler.appType === AppType.ON_CHAIN
+            ? {
+                snapshot: async () => ({
+                  previousAssetIds: (await RGBServices.listNativeAssets()).nia.map(
+                    asset => asset.assetId,
+                  ),
+                }),
+                findIssuedAsset: async ({ previousAssetIds }) => {
+                  const asset = await ApiHandler.findRecoveredIssuance(
+                    (await RGBServices.listNativeAssets()).nia,
+                    previousAssetIds,
+                    candidate =>
+                      candidate.ticker === ticker &&
+                      candidate.name === name &&
+                      candidate.precision === precision &&
+                      candidate.issuedSupply === amount,
+                  );
+                  return asset && { assetId: asset.assetId, name: asset.name };
+                },
+              }
+            : undefined,
+      },
     );
   }
 
@@ -2195,21 +2239,23 @@ export class ApiHandler {
       isFixedSupply,
       ...mediaHashes,
     ]);
+    const getDetails = (collectionId: string) =>
+      details.trim() +
+      ' ' +
+      DeepLinking.buildUrl(
+        DeepLinkFeature.COLLECTION,
+        { id: collectionId, no: totalSupplyAmt, fxd: isFixedSupply },
+        DeepLinkType.APP_LINK,
+      );
     return issueWithRegistrationReceipt(
       key,
-      async () => {
-        await prepareForIssuance?.();
-        const collectionId = uuidv4().split('-')[0];
-        const slug = DeepLinking.buildUrl(
-          DeepLinkFeature.COLLECTION,
-          { id: collectionId, no: totalSupplyAmt, fxd: isFixedSupply },
-          DeepLinkType.APP_LINK,
-        );
+      async intent => {
+        const collectionId = intent?.collectionId ?? uuidv4().split('-')[0];
         const response = ApiHandler.parseAssetResponse(
           await RGBServices.issueAssetUda(
             name,
             ticker,
-            details.trim() + ' ' + slug,
+            getDetails(collectionId),
             mediaFilePath,
             attachmentsFilePaths,
             ApiHandler.appType,
@@ -2222,6 +2268,32 @@ export class ApiHandler {
       },
       ({ assetId, collectionId }) =>
         ApiHandler.registerIssuedCollection(assetId, collectionId),
+      {
+        prepare: prepareForIssuance,
+        recovery:
+          ApiHandler.appType === AppType.ON_CHAIN
+            ? {
+                snapshot: async () => ({
+                  previousAssetIds: (await RGBServices.listNativeAssets()).uda.map(
+                    asset => asset.assetId,
+                  ),
+                  collectionId: uuidv4().split('-')[0],
+                }),
+                findIssuedAsset: async ({ previousAssetIds, collectionId }) => {
+                  if (!collectionId) return undefined;
+                  const asset = await ApiHandler.findRecoveredIssuance(
+                    (await RGBServices.listNativeAssets()).uda,
+                    previousAssetIds,
+                    candidate =>
+                      candidate.ticker === ticker &&
+                      candidate.name === name &&
+                      candidate.details === getDetails(collectionId),
+                  );
+                  return asset && { assetId: asset.assetId, collectionId };
+                },
+              }
+            : undefined,
+      },
     );
   }
 
