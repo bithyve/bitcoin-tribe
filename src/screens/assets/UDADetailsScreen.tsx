@@ -134,10 +134,14 @@ export const UDADetailsScreen = ({ route, data }) => {
     assetId,
   ).toJSON() as UniqueDigitalAsset;
 
-  const listPaymentshMutation = useMutation(ApiHandler.listPayments);
-  const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
-  const refreshRgbWallet = useMutation(ApiHandler.refreshRgbWallet);
   const { translations } = useContext(LocalizationContext);
+  const { mutate: listPayments } = useMutation(ApiHandler.listPayments);
+  const { mutate: refreshAssetTransactions } = useMutation(
+    ApiHandler.refreshAssetTransactions,
+    {
+      onError: () => Toast(translations.wallet.failRefreshWallet, true),
+    },
+  );
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const { assets, common, home } = translations;
   const [showVerifyModal, setShowVerifyModal] = useState(false);
@@ -284,19 +288,17 @@ export const UDADetailsScreen = ({ route, data }) => {
     );
   }, [uda?.transactions, uda?.issuer?.verifiedBy, refreshToggle]);
 
-  useEffect(() => {
-    const unsubscribe = navigation?.addListener('focus', () => {
-      refreshRgbWallet.mutate();
-      mutate({ assetId, schema: RealmSchema.UniqueDigitalAsset });
+  useFocusEffect(
+    React.useCallback(() => {
+      refreshAssetTransactions({ assetId, schema: RealmSchema.UniqueDigitalAsset });
       if (
         appType === AppType.NODE_CONNECT ||
         appType === AppType.SUPPORTED_RLN
       ) {
-        listPaymentshMutation.mutate();
+        listPayments();
       }
-    });
-    return unsubscribe;
-  }, [navigation, assetId]);
+    }, [appType, assetId, listPayments, refreshAssetTransactions]),
+  );
 
   const hideAsset = () => {
     dbManager.updateObjectByPrimaryId(

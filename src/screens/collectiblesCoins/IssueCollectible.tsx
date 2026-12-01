@@ -1,18 +1,7 @@
-import React, {
-  useContext,
-  useState,
-  useMemo,
-  useCallback,
-  useEffect,
-  useRef,
-} from 'react';
+import React, { useContext, useState, useMemo, useEffect, useRef } from 'react';
 import { Switch, useTheme } from 'react-native-paper';
 import { useMutation } from 'react-query';
-import {
-  StackActions,
-  useNavigation,
-  useRoute,
-} from '@react-navigation/native';
+import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import {
   FlatList,
@@ -62,19 +51,22 @@ import UDACollectiblesInfoModal from './components/UDACollectiblesInfoModal';
 import InfoScreenIcon from 'src/assets/images/infoScreenIcon.svg';
 import InfoScreenIconLight from 'src/assets/images/infoScreenIcon_light.svg';
 import { events, logCustomEvent } from 'src/services/analytics';
-import { RgbLibErrors } from 'orbis1-sdk-rn';
+import {
+  beginAssetIssuance,
+  issuanceRegistrationUnconfirmed,
+  issueWithUtxoRetry,
+} from 'src/services/rgb/assetIssuance';
 
 const MAX_ASSET_SUPPLY_VALUE = BigInt('18446744073709551615'); // 2^64 - 1 as BigInt
 
 function IssueCollectibleScreen() {
   const { issueAssetType, addToRegistry } = useRoute().params;
   const { appType, isWalletOnline } = useContext(AppContext);
-  const popAction = StackActions.pop(2);
   const theme: AppTheme = useTheme();
   const navigation = useNavigation();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
-  const { translations, formatString } = useContext(LocalizationContext);
-  const { home, common, assets, wallet: walletTranslation } = translations;
+  const { translations } = useContext(LocalizationContext);
+  const { home, common, assets } = translations;
   const [inputHeight, setInputHeight] = useState(100);
   const styles = getStyles(theme, inputHeight);
   const [assetName, setAssetName] = useState('');
@@ -83,6 +75,8 @@ function IssueCollectibleScreen() {
   const [totalSupplyAmt, setTotalSupplyAmt] = useState('');
   const [precision, setPrecision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [issued, setIssued] = useState(false);
+  const issuing = useRef(false);
   const [assetNameValidationError, setAssetNameValidationError] = useState('');
   const [assetDescValidationError, setAssetDescValidationError] = useState('');
   const [assetTickerValidationError, setAssetTickerValidationError] =
@@ -98,14 +92,6 @@ function IssueCollectibleScreen() {
   const [assetType, setAssetType] = useState<AssetType>(issueAssetType);
   const [image, setImage] = useState('');
   const [attachments, setAttachments] = useState([]);
-  const {
-    mutate: createUtxos,
-    error: createUtxoError,
-    data: createUtxoData,
-    reset: createUtxoReset,
-  } = useMutation(ApiHandler.createUtxos);
-  const { mutate: fetchUTXOs } = useMutation(ApiHandler.viewUtxos);
-  // const createUtxos = useMutation(ApiHandler.createUtxos);
   const viewUtxos = useMutation(ApiHandler.viewUtxos);
   const refreshRgbWalletMutation = useMutation(ApiHandler.refreshRgbWallet);
   const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
@@ -127,27 +113,6 @@ function IssueCollectibleScreen() {
   );
 
   useEffect(() => {
-    if (createUtxoData) {
-      setLoading(true);
-      setTimeout(onPressIssue, 500);
-    } else if (createUtxoError) {
-      setLoading(false);
-      createUtxoReset();
-      refreshRgbWalletMutation.mutate();
-      fetchUTXOs();
-      navigation.goBack();
-      if( createUtxoError.toString().includes('Insufficient sats for RGB')){
-        Toast(formatString(assets.insufficientSats, { amount: 2000 }), true);
-      } else {
-        Toast(assets.assetProcessErrorMsg, true);
-      }
-    } else if (createUtxoData === false) {
-      Toast(walletTranslation.failedToCreateUTXO, true);
-      navigation.goBack();
-    }
-  }, [createUtxoData, createUtxoError]);
-
-  useEffect(() => {
     viewUtxos.mutate();
   }, []);
 
@@ -157,165 +122,162 @@ function IssueCollectibleScreen() {
     return `${numberWithCommas(supply)} ${assetTicker}`;
   }, [totalSupplyAmt, precision, assetTicker]);
 
-  const issueCollectible = useCallback(async () => {
+  const issueCollectible = async () => {
+    if (!beginAssetIssuance(issuing)) return;
     Keyboard.dismiss();
     setLoading(true);
+    let response;
     try {
-      const response = await ApiHandler.issueNewCollectible({
-        name: assetName.trim(),
-        description: description.trim(),
-        supply: totalSupplyAmt.replace(/,/g, '') + '0'.repeat(precision),
-        precision: Number(precision),
-        filePath: Platform.select({
-          android:
-            appType === AppType.NODE_CONNECT ||
-            appType === AppType.SUPPORTED_RLN
-              ? image.startsWith('file://')
-                ? image
-                : `file://${path}`
-              : image.replace('file://', ''),
-          ios: image.replace('file://', ''),
-        }),
-      });
-      if (response?.assetId) {
-        setLoading(false);
-        Toast(assets.assetCreateMsg);
-        viewUtxos.mutate();
-        refreshRgbWalletMutation.mutate();
-        // navigation.dispatch(popAction);
-        logCustomEvent(events.CREATE_CFA);
-        setTimeout(() => {
-          if (!addToRegistry) {
-            navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
-              assetId: response.assetId,
-              askVerify: addToRegistry,
-              issueType: AssetType.Collectible,
-            });
-          } else {
-            navigation.replace(NavigationRoutes.COLLECTIBLEDETAILS, {
-              assetId: response.assetId,
-              askReview: true,
-              askVerify: addToRegistry,
-            });
-          }
-          backupMutate();
-        }, 700);
-      } else if (
-        response?.error === 'Insufficient sats for RGB' ||
-        response?.name === 'NoAvailableUtxos'
-      ) {
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else if (response?.error) {
-        setLoading(false);
-        Toast(`Failed: ${response?.error}`, true);
-      }
-    } catch (error) {
-      if(error.code === "InsufficientAllocationSlots"){
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else {
-        Toast(error.message, true);
-        setLoading(false);
-      }
-    }
-  }, [
-    assetName,
-    assets.assetCreateMsg,
-    description,
-    image,
-    navigation,
-    totalSupplyAmt,
-    precision,
-  ]);
-
-  const issueUda = useCallback(async () => {
-    Keyboard.dismiss();
-    setLoading(true);
-    try {
-      const response = await ApiHandler.issueAssetUda({
-        name: assetName.trim(),
-        details: description.trim(),
-        ticker: assetTicker,
-        mediaFilePath: Platform.select({
-          android:
-            appType === AppType.NODE_CONNECT ||
-            appType === AppType.SUPPORTED_RLN
-              ? image.startsWith('file://')
-                ? image
-                : `file://${path}`
-              : image.replace('file://', ''),
-          ios: image.replace('file://', ''),
-        }),
-        attachmentsFilePaths: attachments.map(attachment =>
-          Platform.select({
-            android:
-              appType === AppType.NODE_CONNECT ||
-              appType === AppType.SUPPORTED_RLN
-                ? attachment.startsWith('file://')
-                  ? attachment
-                  : `file://${path}`
-                : attachment.replace('file://', ''),
-            ios: attachment.replace('file://', ''),
+      response = await issueWithUtxoRetry(
+        () =>
+          ApiHandler.issueNewCollectible({
+            name: assetName.trim(),
+            description: description.trim(),
+            supply: totalSupplyAmt.replace(/,/g, '') + '0'.repeat(precision),
+            precision: Number(precision),
+            filePath: Platform.select({
+              android:
+                appType === AppType.NODE_CONNECT ||
+                appType === AppType.SUPPORTED_RLN
+                  ? image.startsWith('file://')
+                    ? image
+                    : `file://${path}`
+                  : image.replace('file://', ''),
+              ios: image.replace('file://', ''),
+            }),
           }),
-        ),
-      });
-      if (response?.assetId) {
-        setLoading(false);
-        Toast(assets.assetCreateMsg);
-        viewUtxos.mutate();
-        refreshRgbWalletMutation.mutate();
-        // navigation.dispatch(popAction);
-        logCustomEvent(events.CREATE_UDA);
-        setTimeout(() => {
-          if (!addToRegistry) {
-            navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
-              assetId: response.assetId,
-              askVerify: addToRegistry,
-              issueType: AssetType.UDA,
-            });
-          } else {
-            navigation.replace(NavigationRoutes.UDADETAILS, {
-              assetId: response.assetId,
-              askReview: true,
-              askVerify: addToRegistry,
-            });
-          }
-          backupMutate();
-        }, 700);
-      } else if (
-        response?.error === 'Insufficient sats for RGB' ||
-        response?.name === 'NoAvailableUtxos'
-      ) {
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else if (response?.error) {
-        setLoading(false);
-        Toast(`Failed: ${response?.error}`, true);
+        ApiHandler.createUtxos,
+      );
+      if (!response?.assetId) {
+        throw new Error(response?.error || assets.assetProcessErrorMsg);
       }
     } catch (error) {
-      if(error.code === RgbLibErrors.InsufficientAllocationSlots){
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else {
-        setLoading(false);
-        Toast(error.message, true);
-      }
+      issuing.current = false;
+      setLoading(false);
+      Toast(error?.message || assets.assetProcessErrorMsg, true);
+      return;
     }
-  }, [
-    assetName,
-    assets.assetCreateMsg,
-    description,
-    image,
-    navigation,
-    totalSupplyAmt,
-    precision,
-    attachments,
-  ]);
+
+    setIssued(true);
+    setLoading(false);
+    Toast(
+      response.registrationUnconfirmed
+        ? issuanceRegistrationUnconfirmed
+        : assets.assetCreateMsg,
+      false,
+      response.registrationUnconfirmed,
+    );
+    viewUtxos.mutate();
+    refreshRgbWalletMutation.mutate();
+    logCustomEvent(events.CREATE_CFA);
+    backupMutate();
+    setTimeout(() => {
+      if (!navigation.isFocused()) return;
+      if (response.registrationUnconfirmed) {
+        navigation.dispatch(
+          CommonActions.navigate(NavigationRoutes.HOME, {
+            screen: NavigationRoutes.ASSETS,
+          }),
+        );
+      } else if (!addToRegistry) {
+        navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
+          assetId: response.assetId,
+          askVerify: addToRegistry,
+          issueType: AssetType.Collectible,
+        });
+      } else {
+        navigation.replace(NavigationRoutes.COLLECTIBLEDETAILS, {
+          assetId: response.assetId,
+          askReview: true,
+          askVerify: addToRegistry,
+        });
+      }
+    }, 700);
+  };
+
+  const issueUda = async () => {
+    if (!beginAssetIssuance(issuing)) return;
+    Keyboard.dismiss();
+    setLoading(true);
+    let response;
+    try {
+      response = await issueWithUtxoRetry(
+        () =>
+          ApiHandler.issueAssetUda({
+            name: assetName.trim(),
+            details: description.trim(),
+            ticker: assetTicker,
+            mediaFilePath: Platform.select({
+              android:
+                appType === AppType.NODE_CONNECT ||
+                appType === AppType.SUPPORTED_RLN
+                  ? image.startsWith('file://')
+                    ? image
+                    : `file://${path}`
+                  : image.replace('file://', ''),
+              ios: image.replace('file://', ''),
+            }),
+            attachmentsFilePaths: attachments.map(attachment =>
+              Platform.select({
+                android:
+                  appType === AppType.NODE_CONNECT ||
+                  appType === AppType.SUPPORTED_RLN
+                    ? attachment.startsWith('file://')
+                      ? attachment
+                      : `file://${path}`
+                    : attachment.replace('file://', ''),
+                ios: attachment.replace('file://', ''),
+              }),
+            ),
+          }),
+        ApiHandler.createUtxos,
+      );
+      if (!response?.assetId) {
+        throw new Error(response?.error || assets.assetProcessErrorMsg);
+      }
+    } catch (error) {
+      issuing.current = false;
+      setLoading(false);
+      Toast(error?.message || assets.assetProcessErrorMsg, true);
+      return;
+    }
+
+    setIssued(true);
+    setLoading(false);
+    Toast(
+      response.registrationUnconfirmed
+        ? issuanceRegistrationUnconfirmed
+        : assets.assetCreateMsg,
+      false,
+      response.registrationUnconfirmed,
+    );
+    viewUtxos.mutate();
+    refreshRgbWalletMutation.mutate();
+    logCustomEvent(events.CREATE_UDA);
+    backupMutate();
+    setTimeout(() => {
+      if (!navigation.isFocused()) return;
+      if (response.registrationUnconfirmed) {
+        navigation.dispatch(
+          CommonActions.navigate(NavigationRoutes.HOME, {
+            screen: NavigationRoutes.ASSETS,
+          }),
+        );
+      } else if (!addToRegistry) {
+        navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
+          assetId: response.assetId,
+          askVerify: addToRegistry,
+          issueType: AssetType.UDA,
+        });
+      } else {
+        navigation.replace(NavigationRoutes.UDADETAILS, {
+          assetId: response.assetId,
+          askReview: true,
+          askVerify: addToRegistry,
+        });
+      }
+    }, 700);
+  };
 
   const isButtonDisabled = useMemo(() => {
     if (
@@ -342,6 +304,7 @@ function IssueCollectibleScreen() {
     attachments?.length,
     image,
     totalSupplyAmt,
+    isWalletOnline,
   ]);
 
   const handlePickImage = async () => {
@@ -486,7 +449,7 @@ function IssueCollectibleScreen() {
       />
       <View>
         <ResponsePopupContainer
-          visible={loading || createUtxos.isLoading}
+          visible={loading}
           enableClose={true}
           backColor={theme.colors.modalBackColor}
           borderColor={theme.colors.modalBackColor}>
@@ -785,10 +748,10 @@ function IssueCollectibleScreen() {
             primaryOnPress={onPressIssue}
             secondaryTitle={common.cancel}
             secondaryOnPress={() => navigation.goBack()}
-            disabled={isButtonDisabled || createUtxos.isLoading || loading}
+            disabled={isButtonDisabled || loading || issued}
             width={windowWidth / 2.3}
             secondaryCTAWidth={windowWidth / 2.3}
-            primaryLoading={createUtxos.isLoading || loading}
+            primaryLoading={loading}
           />
         </View>
       </KeyboardAvoidView>

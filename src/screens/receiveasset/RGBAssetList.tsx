@@ -32,7 +32,7 @@ type DropdownProps = {
   assets: Asset[];
   callback: (item) => void;
   onDissmiss?: () => void;
-  selectedAsset: Asset[];
+  selectedAsset: Asset | null;
   searchAssetInput?: string;
   onChangeSearchInput?: (text: string) => void;
   isLoading?: boolean;
@@ -57,7 +57,6 @@ function RGBAssetList(props: DropdownProps) {
     assets,
     callback,
     onDissmiss,
-    selectedAsset,
     searchAssetInput,
     onChangeSearchInput,
     isLoading,

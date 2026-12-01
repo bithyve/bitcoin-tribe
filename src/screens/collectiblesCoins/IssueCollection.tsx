@@ -1,11 +1,4 @@
-import React, {
-  useContext,
-  useState,
-  useMemo,
-  useEffect,
-  useRef,
-  useCallback,
-} from 'react';
+import React, { useContext, useState, useMemo, useEffect, useRef } from 'react';
 import { useTheme } from 'react-native-paper';
 import { useMutation } from 'react-query';
 import { useMMKVBoolean } from 'react-native-mmkv';
@@ -54,11 +47,15 @@ import { RgbUnspent, RGBWallet } from 'src/models/interfaces/RGBWallet';
 import dbManager from 'src/storage/realm/dbManager';
 import { RealmSchema } from 'src/storage/enum';
 import { NavigationRoutes } from 'src/navigation/NavigationRoutes';
-import { useNavigation } from '@react-navigation/native';
+import { CommonActions, useNavigation } from '@react-navigation/native';
 import Colors from 'src/theme/Colors';
 import { SizedBox } from 'src/components/SizedBox';
 import { events, logCustomEvent } from 'src/services/analytics';
-import { RgbLibErrors } from 'orbis1-sdk-rn';
+import {
+  beginAssetIssuance,
+  issuanceRegistrationUnconfirmed,
+  issueWithUtxoRetry,
+} from 'src/services/rgb/assetIssuance';
 
 export const MOCK_BANNER = require('src/assets/images/mockBanner.png');
 export const MOCK_BANNER_LIGHT = require('src/assets/images/mockBannerLight.png');
@@ -79,6 +76,9 @@ function IssueCollection() {
   const [totalSupplyAmt, setTotalSupplyAmt] = useState('');
   const [precision, setPrecision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [issued, setIssued] = useState(false);
+  const issuing = useRef(false);
+  const feePaid = useRef(false);
   const [collectionNameValidationError, setCollectionNameValidationError] =
     useState('');
   const [descValidationError, setDescValidationError] = useState('');
@@ -90,7 +90,6 @@ function IssueCollection() {
   const [collectionImage, setCollectionImage] = useState('');
   const [isFixedSupply, setisFixedSupply] = useState(true);
   const [isVerification, setIsVerification] = useState(false);
-  const { mutate: createUtxos } = useMutation(ApiHandler.createUtxos);
   const viewUtxos = useMutation(ApiHandler.viewUtxos);
   const totalSupplyInputRef = useRef(null);
   const descriptionInputRef = useRef(null);
@@ -98,7 +97,7 @@ function IssueCollection() {
   const [showPayment, setShowPayment] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const wallet: Wallet = useWallets({}).wallets[0];
-  const { appType, isWalletOnline } = useContext(AppContext);
+  const { appType } = useContext(AppContext);
   const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
     RealmSchema.RgbWallet,
   );
@@ -214,123 +213,129 @@ function IssueCollection() {
     }
   };
 
-  const payFees = async () => {
-    setPaying(true);
+  const issueCollection = async () => {
+    setLoading(true);
+    let result;
     try {
-      const fees = JSON.parse(Storage.get(Keys.SERVICE_FEE) as string);
-      const totalFee = isVerification
-        ? fees.issuanceFee.fee + fees.collectionFee.fee
-        : fees.collectionFee.fee;
-      if (
-        wallet.specs.balances.confirmed + wallet.specs.balances.unconfirmed <
-        totalFee
-      ) {
-        setShowPayment(false);
-        Toast(
-          assets.insufficientSatsForCollection.replace(
-            '{amount}',
-            `${colorable.length === 0 ? totalFee : totalFee + 2000}`,
-          ),
-          true,
-        );
-        return;
+      if (colorable.length === 0 && !(await ApiHandler.createUtxos())) {
+        throw new Error(assets.failedToCreateCollection);
       }
-      const feeDetails = {
-        address: fees.collectionFee.address,
-        fee: totalFee,
-      };
-      const response = await ApiHandler.payServiceFee({
-        feeDetails,
-        feeType: ServiceFeeType.CREATE_COLLECTION_FEE,
-        collectionId: '',
-      });
-      if (response.txid) {
-        // setShowSuccess(true);
-        issueCollection();
-        logCustomEvent(events.CREATED_COLLECTION);
+      const issue = () =>
+        ApiHandler.issueNewCollection({
+          name: collectionName,
+          ticker: 'TCOLP',
+          details: description,
+          totalSupplyAmt: parseInt(totalSupplyAmt || '0'),
+          isFixedSupply: isFixedSupply,
+          mediaFilePath: Platform.select({
+            android:
+              appType === AppType.NODE_CONNECT ||
+              appType === AppType.SUPPORTED_RLN
+                ? image.startsWith('file://')
+                  ? image
+                  : `file://${path}`
+                : image.replace('file://', ''),
+            ios: image.replace('file://', ''),
+          }),
+          attachmentsFilePaths: [
+            Platform.select({
+              android:
+                appType === AppType.NODE_CONNECT ||
+                appType === AppType.SUPPORTED_RLN
+                  ? collectionImage.startsWith('file://')
+                    ? collectionImage
+                    : `file://${path}`
+                  : collectionImage.replace('file://', ''),
+              ios: collectionImage.replace('file://', ''),
+            }),
+          ],
+        });
+      result = await (colorable.length === 0
+        ? issue()
+        : issueWithUtxoRetry(issue, ApiHandler.createUtxos));
+      if (!result?.assetId) {
+        throw new Error(result?.error || assets.failedToCreateCollection);
       }
     } catch (error) {
+      issuing.current = false;
+      setLoading(false);
       setShowPayment(false);
-      Toast(error.message, true);
-      console.log(error);
+      Toast(error?.message || assets.failedToCreateCollection, true);
+      return;
+    }
+
+    setIssued(true);
+    setLoading(false);
+    backupMutate();
+    if (result.registrationUnconfirmed || !result.collection) {
+      setShowPayment(false);
+      Toast(issuanceRegistrationUnconfirmed, false, true);
+      if (navigation.isFocused()) {
+        navigation.dispatch(
+          CommonActions.navigate(NavigationRoutes.HOME, {
+            screen: NavigationRoutes.ASSETS,
+          }),
+        );
+      }
+      return;
+    }
+
+    setCollection(result.collection);
+    Toast(assets.assetCreateMsg);
+    setTimeout(() => {
+      if (!navigation.isFocused()) return;
+      setShowSuccess(true);
+      setShowPayment(true);
+    }, 400);
+  };
+
+  const payFees = async () => {
+    if (!beginAssetIssuance(issuing)) return;
+    setPaying(true);
+    try {
+      if (!feePaid.current) {
+        const totalFee = isVerification
+          ? fees.issuanceFee.fee + fees.collectionFee.fee
+          : fees.collectionFee.fee;
+        if (
+          wallet.specs.balances.confirmed + wallet.specs.balances.unconfirmed <
+          totalFee
+        ) {
+          throw new Error(
+            assets.insufficientSatsForCollection.replace(
+              '{amount}',
+              `${colorable.length === 0 ? totalFee : totalFee + 2000}`,
+            ),
+          );
+        }
+        const response = await ApiHandler.payServiceFee({
+          feeDetails: { address: fees.collectionFee.address, fee: totalFee },
+          feeType: ServiceFeeType.CREATE_COLLECTION_FEE,
+          collectionId: '',
+        });
+        if (!response?.txid) throw new Error(assets.failedToCreateCollection);
+        feePaid.current = true;
+        logCustomEvent(events.CREATED_COLLECTION);
+      }
+      await issueCollection();
+    } catch (error) {
+      issuing.current = false;
+      setShowPayment(false);
+      Toast(error?.message || assets.failedToCreateCollection, true);
+    } finally {
       setPaying(false);
     }
   };
 
-  const issueCollection = useCallback(async () => {
-    try {
-      const collection = await ApiHandler.issueNewCollection({
-        name: collectionName,
-        ticker: 'TCOLP',
-        details: description,
-        totalSupplyAmt: parseInt(totalSupplyAmt || '0'),
-        isFixedSupply: isFixedSupply,
-        mediaFilePath: Platform.select({
-          android:
-            appType === AppType.NODE_CONNECT ||
-            appType === AppType.SUPPORTED_RLN
-              ? image.startsWith('file://')
-                ? image
-                : `file://${path}`
-              : image.replace('file://', ''),
-          ios: image.replace('file://', ''),
-        }),
-        attachmentsFilePaths: [
-          Platform.select({
-            android:
-              appType === AppType.NODE_CONNECT ||
-              appType === AppType.SUPPORTED_RLN
-                ? collectionImage.startsWith('file://')
-                  ? collectionImage
-                  : `file://${path}`
-                : collectionImage.replace('file://', ''),
-            ios: collectionImage.replace('file://', ''),
-          }),
-        ],
-        createUtxos: colorable.length === 0 ? true : false,
-      });
-      if (collection?.assetId) {
-        setLoading(false);
-        setCollection(collection);
-        setTimeout(() => {
-          setShowSuccess(true);
-          setShowPayment(true);
-        }, 400);
-      } else {
-        setLoading(false);
-        setShowPayment(false);
-        Toast(assets.failedToCreateCollection, true);
-      }
-    } catch (error) {
-      if(error.code === RgbLibErrors.InsufficientAllocationSlots){
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else {
-        Toast(error.message, true);
-      }
-    }
-  }, [
-    collectionName,
-    description,
-    totalSupplyAmt,
-    isFixedSupply,
-    isVerification,
-    colorable,
-    image,
-    collectionImage,
-    appType,
-  ]);
-
-  const onPressProceed = useCallback(() => {
+  const onPressProceed = async () => {
+    if (issuing.current) return;
     Keyboard.dismiss();
     if (fees.collectionFee.fee > 0) {
       setShowPayment(true);
-    } else {
-      setLoading(true);
-      issueCollection();
+    } else if (beginAssetIssuance(issuing)) {
+      await issueCollection();
     }
-  }, [fees.collectionFee.fee, issueCollection]);
+  };
 
   return (
     <View style={styles.parentContainer}>
@@ -509,7 +514,7 @@ function IssueCollection() {
             textColor={theme.colors.popupSentCTATitleColor}
             buttonColor={theme.colors.popupSentCTABackColor}
             height={hp(18)}
-            disabled={isButtonDisabled}
+            disabled={isButtonDisabled || loading || paying || issued}
           />
         </View>
       </KeyboardAvoidView>
@@ -538,6 +543,7 @@ function IssueCollection() {
             setShowPayment(false);
             setShowSuccess(false);
             setTimeout(() => {
+              if (!navigation.isFocused()) return;
               if (mode === 'add') {
                 navigation.pop(1);
                 navigation.replace(NavigationRoutes.COLLECTIONDETAILS, {
@@ -549,7 +555,6 @@ function IssueCollection() {
                   collectionId: collection._id,
                 });
               }
-              backupMutate();
             }, 300);
           }}
         />
@@ -572,7 +577,7 @@ function IssueCollection() {
       </View>
       <View>
         <ResponsePopupContainer
-          visible={loading || createUtxos.isLoading}
+          visible={loading}
           enableClose={true}
           backColor={theme.colors.modalBackColor}
           borderColor={theme.colors.modalBackColor}>

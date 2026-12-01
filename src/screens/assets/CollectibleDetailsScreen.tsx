@@ -46,7 +46,8 @@ const CollectibleDetailsScreen = () => {
   const scrollY = useRef(new Animated.Value(0)).current;
   const { assetId, askReview, askVerify } = useRoute().params;
   const { translations } = useContext(LocalizationContext);
-  const { common, settings, assets, node } = translations;
+  const { common, settings, assets, node, wallet: walletTranslations } =
+    translations;
   const styles = getStyles();
   const {
     appType,
@@ -58,13 +59,20 @@ const CollectibleDetailsScreen = () => {
   } = useContext(AppContext);
   const wallet: Wallet = useWallets({}).wallets[0];
   const collectible = useObject<Collectible>(RealmSchema.Collectible, assetId);
-  const listPaymentshMutation = useMutation(ApiHandler.listPayments);
-  const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
-  const refreshRgbWallet = useMutation(ApiHandler.refreshRgbWallet);
+  const { mutate: listPayments, data: paymentsData } = useMutation(
+    ApiHandler.listPayments,
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const { mutate: refreshAssetTransactions, isLoading } = useMutation(
+    ApiHandler.refreshAssetTransactions,
+    {
+      onError: () => Toast(walletTranslations.failRefreshWallet, true),
+      onSettled: () => setRefreshing(false),
+    },
+  );
   const { mutate: getChannelMutate, data: channelsData } = useMutation(
     ApiHandler.getChannels,
   );
-  const [refreshing, setRefreshing] = useState(false);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [visiblePostOnTwitter, setVisiblePostOnTwitter] = useState(false);
   const [visibleIssuedPostOnTwitter, setVisibleIssuedPostOnTwitter] =
@@ -149,19 +157,17 @@ const CollectibleDetailsScreen = () => {
     }, [collectible?.issuer?.verified, hasCompleteVerification]),
   );
 
-  useEffect(() => {
-    const unsubscribe = navigation.addListener('focus', () => {
-      refreshRgbWallet.mutate();
-      mutate({ assetId, schema: RealmSchema.Collectible });
+  useFocusEffect(
+    React.useCallback(() => {
+      refreshAssetTransactions({ assetId, schema: RealmSchema.Collectible });
       if (
         appType === AppType.NODE_CONNECT ||
         appType === AppType.SUPPORTED_RLN
       ) {
-        listPaymentshMutation.mutate();
+        listPayments();
       }
-    });
-    return unsubscribe;
-  }, [navigation, assetId]);
+    }, [appType, assetId, listPayments, refreshAssetTransactions]),
+  );
 
   const totalAssetLocalAmount = useMemo(() => {
     return (channelsData ?? [])
@@ -169,7 +175,7 @@ const CollectibleDetailsScreen = () => {
       .reduce((sum, channel) => sum + (channel.asset_local_amount || 0), 0);
   }, [channelsData, assetId]);
 
-  const filteredPayments = (listPaymentshMutation.data?.payments || []).filter(
+  const filteredPayments = (paymentsData?.payments || []).filter(
     payment => payment.asset_id === assetId,
   );
 
@@ -262,9 +268,7 @@ const CollectibleDetailsScreen = () => {
         isLoading={isLoading}
         refresh={() => {
           setRefreshing(true);
-          refreshRgbWallet.mutate();
-          mutate({ assetId, schema: RealmSchema.Collectible });
-          setTimeout(() => setRefreshing(false), 2000);
+          refreshAssetTransactions({ assetId, schema: RealmSchema.Collectible });
         }}
         refreshingStatus={refreshing}
         navigation={navigation}

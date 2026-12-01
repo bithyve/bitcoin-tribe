@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect } from 'react';
 import { useTheme } from 'react-native-paper';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import moment from 'moment';
@@ -60,7 +60,6 @@ function TransferDetailsContainer(props: WalletTransactionsProps) {
     ) ?? transaction;
   const precision = asset?.precision || 0;
   const ticker = asset?.ticker || '';
-  const [mismatchError, setMismatchError] = useState(false);
   const normalizedKind = transfer?.kind.toLowerCase().replace(/_/g, '');
   const normalizedStatus = transfer?.status.toLowerCase().replace(/_/g, '');
   
@@ -72,25 +71,17 @@ function TransferDetailsContainer(props: WalletTransactionsProps) {
     return value.toLowerCase().replace(/_/g, '');
   }
 
-  useEffect(() => {
-    const isReceiveBlind =
-      normalizedKind === normalize(TransferKind.RECEIVE_BLIND);
-    const isSettled = normalizedStatus === normalize(TransferStatus.SETTLED);
-    if (isReceiveBlind && isSettled) {
-      const matchedTransfer = rgbReceiveUtxo?.find(
-        item => item.recipientId === transfer?.recipientId,
-      );
-      if (
-        matchedTransfer &&
-        (matchedTransfer?.linkedAsset !== assetId ||
-          matchedTransfer?.linkedAmount !== transAmount)
-      ) {
-        setMismatchError(true);
-      }
-    } else {
-      setMismatchError(false);
-    }
-  }, []);
+  const matchedInvoice = rgbReceiveUtxo?.find(
+    item => item.recipientId === transfer?.recipientId,
+  );
+  const receivedAmount = transfer?.assignments?.[0]?.amount;
+  const mismatchError =
+    normalizedKind === normalize(TransferKind.RECEIVE_BLIND) &&
+    normalizedStatus === normalize(TransferStatus.SETTLED) &&
+    Boolean(matchedInvoice) &&
+    (matchedInvoice?.linkedAsset !== assetId ||
+      (receivedAmount != null &&
+        matchedInvoice?.linkedAmount !== String(receivedAmount)));
 
   const handleCopyText = async (text: string) => {
     await Clipboard.setString(text);

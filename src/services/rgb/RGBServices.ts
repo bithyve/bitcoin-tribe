@@ -1,4 +1,5 @@
 import AppType from 'src/models/enums/AppType';
+import { requireRgbIssuanceAmount } from './assetIssuance';
 import { snakeCaseToCamelCaseCase } from 'src/utils/snakeCaseToCamelCaseCase';
 import { RLNNodeApiServices } from '../rgbnode/RLNNodeApi';
 import config, { APP_STAGE } from 'src/utils/config';
@@ -271,11 +272,14 @@ export default class RGBServices {
   static refresh = async (
     appType: AppType,
     api: RLNNodeApiServices,
-    assetId: string,
+    assetId: string | null,
     filter: RefreshFilter[],
   ) => {
     if (appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN) {
-      await api.refreshtransfers({ skip_sync: false });
+      const result = await api.refreshtransfers({ skip_sync: false });
+      if (result?.error) {
+        throw new Error(result.error);
+      }
     } else {
       await RGBServices.RGBWallet.refresh(assetId, filter, false);
     }
@@ -423,12 +427,13 @@ export default class RGBServices {
     appType: AppType,
     api: RLNNodeApiServices,
   ): Promise<{}> => {
+    const amount = requireRgbIssuanceAmount(supply);
     if (appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN) {
       const response = await api.issueassetnia({
         ticker,
         name,
         precision: 0,
-        amounts: [Number(supply)],
+        amounts: [amount],
       });
       if (response) {
         const data = snakeCaseToCamelCaseCase(response);
@@ -441,7 +446,7 @@ export default class RGBServices {
         ticker,
         name,
         precision,
-        [Number(supply)],
+        [amount],
       );
       return data;
     }
@@ -478,7 +483,7 @@ export default class RGBServices {
         name,
         description,
         precision,
-        [Number(supply)],
+        [requireRgbIssuanceAmount(supply)],
         filePath,
       );
       return data;
@@ -526,7 +531,7 @@ export default class RGBServices {
         ticker,
         name,
         precision,
-        amounts,
+        amounts.map(requireRgbIssuanceAmount),
         inflationAmounts,
         replaceRightsNum,
         rejectListUrl,

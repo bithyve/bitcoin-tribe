@@ -1,14 +1,7 @@
-import React, {
-  useContext,
-  useState,
-  useMemo,
-  useCallback,
-  useEffect,
-  useRef,
-} from 'react';
+import React, { useContext, useState, useMemo, useEffect, useRef } from 'react';
 import { useTheme } from 'react-native-paper';
 import { useMutation } from 'react-query';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import { Keyboard, Platform, StyleSheet, View } from 'react-native';
 import AppHeader from 'src/components/AppHeader';
@@ -41,7 +34,11 @@ import { NavigationRoutes } from 'src/navigation/NavigationRoutes';
 import Slider from 'src/components/Slider';
 import { AppContext } from 'src/contexts/AppContext';
 import { events, logCustomEvent } from 'src/services/analytics';
-import { RgbLibErrors } from 'orbis1-sdk-rn';
+import {
+  beginAssetIssuance,
+  issuanceRegistrationUnconfirmed,
+  issueWithUtxoRetry,
+} from 'src/services/rgb/assetIssuance';
 
 const MAX_ASSET_SUPPLY_VALUE = BigInt('18446744073709551615'); // 2^64 - 1 as BigInt
 
@@ -51,8 +48,8 @@ function IssueScreen() {
   const theme: AppTheme = useTheme();
   const navigation = useNavigation();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
-  const { translations, formatString } = useContext(LocalizationContext);
-  const { home, common, assets, wallet: walletTranslation } = translations;
+  const { translations } = useContext(LocalizationContext);
+  const { home, common, assets } = translations;
   const [inputHeight, setInputHeight] = useState(100);
   const styles = getStyles(theme, inputHeight);
   const [assetName, setAssetName] = useState('');
@@ -60,6 +57,8 @@ function IssueScreen() {
   const [totalSupplyAmt, setTotalSupplyAmt] = useState('');
   const [precision, setPrecision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [issued, setIssued] = useState(false);
+  const issuing = useRef(false);
   const [assetNameValidationError, setAssetNameValidationError] = useState('');
   const [assetTickerValidationError, setAssetTickerValidationError] =
     useState('');
@@ -69,13 +68,6 @@ function IssueScreen() {
     useState(false);
     const { mutate: backupMutate } = useMutation(ApiHandler.backup);
 
-  const {
-    mutate: createUtxos,
-    error: createUtxoError,
-    data: createUtxoData,
-    reset: createUtxoReset,
-  } = useMutation(ApiHandler.createUtxos);
-  const { mutate: fetchUTXOs } = useMutation(ApiHandler.viewUtxos);
   const viewUtxos = useMutation(ApiHandler.viewUtxos);
   const refreshRgbWalletMutation = useMutation(ApiHandler.refreshRgbWallet);
   const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
@@ -95,27 +87,6 @@ function IssueScreen() {
   );
 
   useEffect(() => {
-    if (createUtxoData) {
-      setLoading(true);
-      setTimeout(onPressIssue, 500);
-    } else if (createUtxoError) {
-      setLoading(false);
-      createUtxoReset();
-      refreshRgbWalletMutation.mutate();
-      fetchUTXOs();
-      navigation.goBack();
-      if( createUtxoError.toString().includes('Insufficient sats for RGB')){
-        Toast(formatString(assets.insufficientSats, { amount: 2000 }), true);
-      } else {
-        Toast(assets.assetProcessErrorMsg, true);
-      }
-    } else if (createUtxoData === false) {
-      Toast(walletTranslation.failedToCreateUTXO, true);
-      navigation.goBack();
-    }
-  }, [createUtxoData, createUtxoError]);
-
-  useEffect(() => {
     viewUtxos.mutate();
   }, []);
 
@@ -125,61 +96,68 @@ function IssueScreen() {
     return `${numberWithCommas(supply)} ${assetTicker}`;
   }, [totalSupplyAmt, precision, assetTicker]);
 
-  const issueCoin = useCallback(async () => {
+  const issueCoin = async () => {
+    if (!beginAssetIssuance(issuing)) return;
     Keyboard.dismiss();
     setLoading(true);
+    let response;
     try {
-      const response = await ApiHandler.issueNewCoin({
-        name: assetName.trim(),
-        ticker: assetTicker,
-        supply: totalSupplyAmt.replace(/,/g, '') + '0'.repeat(precision),
-        precision: Number(precision),
-      });
-      if (response?.assetId) {
-        setLoading(false);
-        Toast(assets.assetCreateMsg);
-        viewUtxos.mutate();
-        refreshRgbWalletMutation.mutate();
-        // navigation.dispatch(popAction);
-        logCustomEvent(events.CREATED_NIA);
-        setTimeout(() => {
-          if (!addToRegistry) {
-            navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
-              assetId: response.assetId,
-              askVerify: addToRegistry,
-              issueType: AssetType.Coin,
-            });
-          } else {
-            navigation.replace(NavigationRoutes.COINDETAILS, {
-              assetId: response.assetId,
-              askReview: true,
-              askVerify: addToRegistry,
-            });
-          }
-          backupMutate();
-        }, 500);
-      } else if (
-        response?.error === 'Insufficient sats for RGB' ||
-        response?.name === 'NoAvailableUtxos'
-      ) {
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else if (response?.error) {
-        setLoading(false);
-        Toast(`Failed: ${response?.error}`, true);
+      response = await issueWithUtxoRetry(
+        () =>
+          ApiHandler.issueNewCoin({
+            name: assetName.trim(),
+            ticker: assetTicker,
+            supply: totalSupplyAmt.replace(/,/g, '') + '0'.repeat(precision),
+            precision: Number(precision),
+          }),
+        ApiHandler.createUtxos,
+      );
+      if (!response?.assetId) {
+        throw new Error(response?.error || assets.assetProcessErrorMsg);
       }
     } catch (error) {
-      if(error.code === RgbLibErrors.InsufficientAllocationSlots){
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else {
-        Toast(error.message, true);
-        setLoading(false);
-      }
+      issuing.current = false;
+      setLoading(false);
+      Toast(error?.message || assets.assetProcessErrorMsg, true);
+      return;
     }
-  }, [assetName, assetTicker, navigation, totalSupplyAmt, precision]);
+
+    setIssued(true);
+    setLoading(false);
+    Toast(
+      response.registrationUnconfirmed
+        ? issuanceRegistrationUnconfirmed
+        : assets.assetCreateMsg,
+      false,
+      response.registrationUnconfirmed,
+    );
+    viewUtxos.mutate();
+    refreshRgbWalletMutation.mutate();
+    logCustomEvent(events.CREATED_NIA);
+    backupMutate();
+    setTimeout(() => {
+      if (!navigation.isFocused()) return;
+      if (response.registrationUnconfirmed) {
+        navigation.dispatch(
+          CommonActions.navigate(NavigationRoutes.HOME, {
+            screen: NavigationRoutes.ASSETS,
+          }),
+        );
+      } else if (!addToRegistry) {
+        navigation.replace(NavigationRoutes.ASSETREGISTRYSCREEN, {
+          assetId: response.assetId,
+          askVerify: addToRegistry,
+          issueType: AssetType.Coin,
+        });
+      } else {
+        navigation.replace(NavigationRoutes.COINDETAILS, {
+          assetId: response.assetId,
+          askReview: true,
+          askVerify: addToRegistry,
+        });
+      }
+    }, 500);
+  };
 
   const isButtonDisabled = useMemo(() => {
     if (
@@ -189,7 +167,7 @@ function IssueScreen() {
       return true;
     }
     return !assetName || !assetTicker || !totalSupplyAmt;
-  }, [assetName, assetTicker, totalSupplyAmt]);
+  }, [assetName, assetTicker, totalSupplyAmt, isWalletOnline]);
 
   const onPressIssue = () => {
     issueCoin();
@@ -260,7 +238,7 @@ function IssueScreen() {
       <AppHeader title={assets.issueNewCoin} />
       <View>
         <ResponsePopupContainer
-          visible={loading || createUtxos.isLoading}
+          visible={loading}
           enableClose={true}
           backColor={theme.colors.modalBackColor}
           borderColor={theme.colors.modalBackColor}>
@@ -375,10 +353,10 @@ function IssueScreen() {
           primaryOnPress={onPressIssue}
           secondaryTitle={common.cancel}
           secondaryOnPress={() => navigation.goBack()}
-          disabled={isButtonDisabled || createUtxos.isLoading || loading}
+          disabled={isButtonDisabled || loading || issued}
           width={windowWidth / 2.3}
           secondaryCTAWidth={windowWidth / 2.3}
-          primaryLoading={createUtxos.isLoading || loading}
+          primaryLoading={loading}
         />
       </View>
       <View>

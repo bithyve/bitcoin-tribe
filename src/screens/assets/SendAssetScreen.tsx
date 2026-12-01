@@ -1,17 +1,18 @@
-import { Image, Keyboard, Platform, StyleSheet, View } from 'react-native';
+import { AppState, Image, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import React, {
-  useCallback,
   useContext,
   useState,
   useMemo,
-  useEffect,
   useRef,
 } from 'react';
 import {
   CommonActions,
   useNavigation,
   useRoute,
+  type ParamListBase,
+  type RouteProp,
 } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Modal, Portal, Switch, useTheme } from 'react-native-paper';
 import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import { useMutation } from 'react-query';
@@ -24,6 +25,7 @@ import { LocalizationContext } from 'src/contexts/LocalizationContext';
 import { AppTheme } from 'src/theme';
 import { hp } from 'src/constants/responsive';
 import { ApiHandler } from 'src/services/handler/apiHandler';
+import { parseRgbInvoiceAmount } from 'src/services/rgb/rgbInvoiceAmount';
 import Toast from 'src/components/Toast';
 import TextField from 'src/components/TextField';
 import Buttons from 'src/components/Buttons';
@@ -38,7 +40,7 @@ import {
   Coin,
   Collectible,
   InflatableFungibleAsset,
-  InvoiceMode,
+  UniqueDigitalAsset,
   WalletOnlineStatus,
 } from 'src/models/interfaces/RGBWallet';
 import { TxPriority } from 'src/services/wallets/enums';
@@ -69,7 +71,6 @@ import { AppContext } from 'src/contexts/AppContext';
 import { events, logCustomEvent } from 'src/services/analytics';
 import {
   createFeeCalculator,
-  RgbLibErrors,
   type FeeQuote,
   type GasFreeTransferRequest,
 } from 'orbis1-sdk-rn';
@@ -77,28 +78,59 @@ import Fonts from 'src/constants/Fonts';
 import PaymentMethodButton, { PaymentMethodType } from '../send/components/PaymentMethodButton';
 import { saveGasFreeTransaction } from 'src/utils/gasFreeTransactions';
 import { TribeApp } from 'src/models/interfaces/TribeApp';
+import AppType from 'src/models/enums/AppType';
+import { sendAssetWithUtxoRetry } from './sendAssetWithUtxoRetry';
 
 const gasFreeFeeCalculator = createFeeCalculator();
 
 /** Orbis1 gas-free transfers expect 6 decimal asset precision. */
 const GAS_FREE_ASSET_PRECISION = 6;
 
+type AssetSendResult = {
+  txid?: string;
+  error?: string;
+};
+
+type QuotedAssetTransfer = {
+  quote: FeeQuote;
+  invoice: string;
+  amount: number;
+};
+
+type SendAssetRoute = RouteProp<{
+  [NavigationRoutes.SENDASSET]: {
+    assetId: string;
+    rgbInvoice?: string;
+    amount?: string;
+    isUDA?: boolean;
+  };
+}, NavigationRoutes.SENDASSET>;
+
+function formatAtomicAmount(amount: string | number, precision: number) {
+  const digits = String(amount).replace(/^0+(?=\d)/, '');
+  if (!/^\d+$/.test(digits)) return '';
+  if (precision === 0) return digits;
+
+  const padded = digits.padStart(precision + 1, '0');
+  const whole = padded.slice(0, -precision);
+  const fraction = padded.slice(-precision).replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
 type ItemProps = {
   name: string;
-  ticker?: string;
   details?: string;
   image?: string;
   tag?: string;
   onPressAsset?: (item: any) => void;
   assetId?: string;
-  amount?: string;
+  amount?: string | number;
   verified?: boolean;
   iconUrl?: string;
 };
 
 const AssetItem = ({
   name,
-  ticker,
   details,
   image,
   tag,
@@ -110,7 +142,7 @@ const AssetItem = ({
 }: ItemProps) => {
   const theme: AppTheme = useTheme();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
-  const styles = useMemo(() => getStyles(theme, 100), [theme, isThemeDark]);
+  const styles = useMemo(() => getStyles(theme, 100, undefined), [theme]);
   return (
     <AppTouchable onPress={onPressAsset}>
       <GradientView
@@ -184,10 +216,10 @@ const AssetItem = ({
 };
 
 const SendAssetScreen = () => {
-  const { assetId, rgbInvoice, amount, isUDA } = useRoute().params;
+  const { assetId, rgbInvoice, amount, isUDA } = useRoute<SendAssetRoute>().params;
   const theme: AppTheme = useTheme();
-  const navigation = useNavigation();
-  const { translations, formatString } = useContext(LocalizationContext);
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  const { translations } = useContext(LocalizationContext);
   const {
     sendScreen,
     common,
@@ -203,12 +235,11 @@ const SendAssetScreen = () => {
     : {};
   const averageTxFee: AverageTxFees =
     averageTxFeeByNetwork[config.NETWORK_TYPE];
-  const createUtxos = useMutation(ApiHandler.createUtxos);
-  const coins = useQuery<Coin[]>(RealmSchema.Coin);
-  const collectibles = useQuery<Collectible[]>(RealmSchema.Collectible);
-  const udas = useQuery<Collectible[]>(RealmSchema.UniqueDigitalAsset);
-  const ifas = useQuery<InflatableFungibleAsset[]>(RealmSchema.IFA);
-  const allAssets: Asset[] = [...coins, ...collectibles, ...udas, ...ifas];
+  const coins = useQuery<Coin>(RealmSchema.Coin);
+  const collectibles = useQuery<Collectible>(RealmSchema.Collectible);
+  const udas = useQuery<UniqueDigitalAsset>(RealmSchema.UniqueDigitalAsset);
+  const ifas = useQuery<InflatableFungibleAsset>(RealmSchema.IFA);
+  const allAssets: Partial<Asset>[] = [...coins, ...collectibles, ...udas, ...ifas];
   const assetData = allAssets.find(item => item.assetId === assetId);
   const [invoice, setInvoice] = useState(rgbInvoice || '');
   const invoiceRef = useRef(rgbInvoice || '');
@@ -217,38 +248,39 @@ const SendAssetScreen = () => {
     assetData?.assetSchema.toUpperCase() === AssetSchema.UDA
       ? '1'
       : amount && amount !== '0'
-        ? (Number(amount) / 10 ** precision).toString()
+        ? formatAtomicAmount(amount, precision)
         : '',
   );
+  const recipientAmount = parseRgbInvoiceAmount(assetAmount.replace(/,/g, ''), precision);
 
   const [inputHeight, setInputHeight] = useState(100);
   const [loading, setLoading] = useState(false);
+  const submission = useRef<'idle' | 'sending' | 'sent'>('idle');
   const [visible, setVisible] = useState(false);
   const [visibleDonationTranferInfo, setVisibleDonationTranferInfo] =
     useState(false);
   const [visibleSpendableErrInfo, setVisibleSpendableErrInfo] = useState(false);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const [validatingInvoiceLoader, setValidatingInvoiceLoader] = useState(false);
-  const [customFee, setCustomFee] = useState(0);
+  const [customFee, setCustomFee] = useState('');
   const [amountValidationError, setAmountValidationError] = useState('');
   const [invoiceValidationError, setInvoiceValidationError] = useState('');
   const [customAmtValidationError, setCustomAmtValidationError] = useState('');
   const [successStatus, setSuccessStatus] = useState(false);
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const [selectedPriority, setSelectedPriority] = useState(TxPriority.LOW);
-  const [invoiceType, setInvoiceType] = useState<InvoiceMode | null>(
-    rgbInvoice !== ''
-      ? rgbInvoice.includes(':wvout')
-        ? InvoiceMode.Witness
-        : InvoiceMode.Blinded
-      : null,
-  );
   const [isDonation, setIsDonation] = useState(false);
-  const [selectedFeeRate, setSelectedFeeRate] = useState(
-    averageTxFee?.[TxPriority.LOW]?.feePerByte,
-  );
+  const selectedFeeRate = selectedPriority === TxPriority.CUSTOM
+    ? Number(customFee)
+    : averageTxFee?.[selectedPriority]?.feePerByte;
+  const adjustedFeeRate = selectedFeeRate === 1 ? 2 : selectedFeeRate;
+  // The on-chain native bridge converts fee rates to unsigned integers.
+  const feeRate = app.appType === AppType.ON_CHAIN && adjustedFeeRate !== undefined
+    ? Math.trunc(adjustedFeeRate)
+    : adjustedFeeRate;
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType | null>(PaymentMethodType.SATS);
-  const [gasFreeQuote, setGasFreeQuote] = useState<FeeQuote | null>(null);
+  const [quotedTransfer, setQuotedTransfer] = useState<QuotedAssetTransfer | null>(null);
+  const gasFreeQuote = quotedTransfer?.quote;
   const [quoteExpiration, setQuoteExpiration] = useState<number | null>(null);
   const [requestingQuote, setRequestingQuote] = useState(false);
   const { mutate: backupMutate } = useMutation(ApiHandler.backup);
@@ -270,13 +302,9 @@ const SendAssetScreen = () => {
     ) {
       return null;
     }
-    const raw = parseFloat((assetAmount || '').replace(/,/g, ''));
-    if (!Number.isFinite(raw) || raw <= 0) {
-      return null;
-    }
-    const transferBase = Math.round(raw * 10 ** precision);
-    return gasFreeFeeCalculator.estimateFeeInAsset(transferBase, 1, precision);
-  }, [paymentMethod, assetAmount, precision]);
+    if (!recipientAmount) return null;
+    return gasFreeFeeCalculator.estimateFeeInAsset(recipientAmount, 1, precision);
+  }, [paymentMethod, recipientAmount, precision]);
 
   const styles = getStyles(theme, inputHeight, tooltipPos);
   const { isWalletOnline } = useContext(AppContext);
@@ -289,27 +317,10 @@ const SendAssetScreen = () => {
     }
     return (
       !invoice ||
-      assetAmount === '' ||
-      assetAmount === '0' ||
-      (selectedPriority === TxPriority.CUSTOM && !customFee)
+      !recipientAmount ||
+      (paymentMethod === PaymentMethodType.SATS && (!Number.isFinite(feeRate) || feeRate <= 0))
     );
-  }, [invoice, assetAmount, customFee, selectedPriority]);
-
-  useEffect(() => {
-    if (createUtxos.data) {
-      setLoading(true);
-      setTimeout(() => {
-        sendAsset();
-      }, 500);
-    } else if (createUtxos.data === false) {
-      setLoading(false);
-      Toast(walletTranslation.failedToCreateUTXO, true);
-    } else if (createUtxos.error) {
-      setLoading(false);
-      Toast(formatString(assets.insufficientSats, { amount: 2000 }), true);
-      createUtxos.reset();
-    }
-  }, [createUtxos.data, createUtxos.error]);
+  }, [isWalletOnline, invoice, recipientAmount, paymentMethod, feeRate]);
 
   const handleAmountInputChange = text => {
     let regex;
@@ -349,153 +360,154 @@ const SendAssetScreen = () => {
     return idx(averageTxFee, _ => _[priority].estimatedBlocks) || 0;
   };
 
-  const sendAsset = useCallback(async () => {
-    try {
-      const decodedInvoice = await ApiHandler.decodeInvoice(invoice);
-      setLoading(true);
+  const validateDecodedInvoice = (
+    decodedInvoice: Awaited<ReturnType<typeof ApiHandler.decodeInvoice>>,
+  ) => {
+    if (decodedInvoice.network?.toUpperCase() !== config.NETWORK_TYPE) {
+      throw new Error('This invoice is not valid for the current network.');
+    }
+    if (decodedInvoice.assetId && decodedInvoice.assetId !== assetId) {
+      throw new Error(assets.invoiceMisamatchMsg);
+    }
+  };
 
-      // Gas-free transfer flow
+  const sendAsset = async () => {
+    if (submission.current !== 'idle') return;
+    submission.current = 'sending';
+    setLoading(true);
+    let submitting = false;
+
+    try {
+      if (!recipientAmount) throw new Error('Enter a valid transfer amount.');
+      const decodedInvoice = await ApiHandler.decodeInvoice(invoice);
+      validateDecodedInvoice(decodedInvoice);
+
       if (paymentMethod === PaymentMethodType.DOLLARS) {
         if (precision !== GAS_FREE_ASSET_PRECISION) {
-          Toast(
-            'Gas-free transfers are only available for assets with 6 decimal places.',
-            true,
-          );
-          setLoading(false);
-          return;
+          throw new Error('Gas-free transfers are only available for assets with 6 decimal places.');
         }
         if (!gasFreeQuote) {
-          Toast('Gas-free quote not found. Please try again.', true);
-          setLoading(false);
-          return;
+          throw new Error('Gas-free quote not found. Please try again.');
+        }
+        if (quotedTransfer.invoice !== invoice || quotedTransfer.amount !== recipientAmount) {
+          throw new Error('The amount or invoice changed. Request a new quote.');
         }
 
-        try {
-          const recipientAmountBase = Math.round(
-            parseFloat(assetAmount && assetAmount.replace(/,/g, '')) *
-              10 ** precision,
+        const request: GasFreeTransferRequest = {
+          userId: app.publicId,
+          assetId,
+          transferAmount: recipientAmount,
+          recipientInvoice: invoice,
+          transportEndpoints: decodedInvoice.transportEndpoints,
+        };
+        const totalRequired = recipientAmount + gasFreeQuote.serviceFeeAmount;
+        const spendable = Number(assetData?.balance.spendable);
+        if (totalRequired > spendable) {
+          const shortfall = (totalRequired - spendable) / (10 ** precision);
+          throw new Error(
+            `Insufficient balance. You need ${shortfall.toFixed(precision)} more ${assetData?.ticker || 'tokens'} to cover the service fee.`,
           );
-
-          const request: GasFreeTransferRequest = {
-            userId: app.publicId,
-            assetId,
-            transferAmount: recipientAmountBase,
-            recipientInvoice: invoice,
-            transportEndpoints: decodedInvoice.transportEndpoints,
-          };
-
-          // Check if user has sufficient balance to cover recipient amount + service fee
-          const totalRequired = recipientAmountBase + gasFreeQuote.serviceFeeAmount;
-          const spendable = Number(assetData?.balance.spendable);
-
-          if (totalRequired > spendable) {
-            setLoading(false);
-            setVisible(false);
-            const shortfall = (totalRequired - spendable) / (10 ** precision);
-            setTimeout(() => {
-              Toast(
-                `Insufficient balance. You need ${shortfall.toFixed(precision)} more ${assetData?.ticker || 'tokens'} to cover the service fee.`,
-                true
-              );
-            }, 500);
-            return;
-          }
-
-          const result = await ApiHandler.confirmGasFreeTransfer(request, gasFreeQuote);
-          setLoading(false);
-          if (result?.txid) {
-            // Save gas-free transaction metadata with complete information
-            saveGasFreeTransaction({
-              txid: result.txid,
-              assetId: assetId,
-              recipientAmount: recipientAmountBase,
-              recipientInvoice: invoice,
-              timestamp: Date.now(),
-              feeQuote: {
-                quoteId: gasFreeQuote.quoteId,
-                serviceFeeAmount: gasFreeQuote.serviceFeeAmount,
-                serviceFeeInvoice: gasFreeQuote.serviceFeeInvoice,
-                serviceFeeRecipientId: gasFreeQuote.serviceFeeRecipientId,
-                miningFeeSats: gasFreeQuote.miningFeeSats,
-                feeRateSatPerVByte: gasFreeQuote.feeRateSatPerVByte,
-                serviceFeePercentage: gasFreeQuote.serviceFeePercentage,
-                expiresAt: gasFreeQuote.expiresAt,
-                createdAt: gasFreeQuote.createdAt,
-              },
-            });
-            
-            setSuccessStatus(true);
-            logCustomEvent(events.SEND_ASSET);
-          } else {
-            setVisible(false);
-            setTimeout(() => {
-              Toast('Gas-free transfer failed. Please try again.', true);
-            }, 500);
-          }
-        } catch (error) {
-          setLoading(false);
-          setVisible(false);
-          setTimeout(() => {
-            Toast(`Gas-free transfer failed: ${error.message}`, true);
-          }, 500);
         }
-      } else if (paymentMethod === PaymentMethodType.SATS) {
-       // Regular transfer flow (with sats)
-      const response = await ApiHandler.sendAsset({
-        assetId,
-        blindedUTXO: decodedInvoice.recipientId,
-        amount:
-          parseFloat(assetAmount && assetAmount.replace(/,/g, '')) *
-          10 ** precision,
-        consignmentEndpoints: decodedInvoice.transportEndpoints[0],
-        feeRate: selectedFeeRate === 1 ? 2 : selectedFeeRate,
-        isDonation,
-        schema: assetData?.assetSchema.toUpperCase(),
-        witnessSats: Number(invoiceType === InvoiceMode.Witness ? 330 : 0),
-      });
-      setLoading(false);
-      if (response?.txid) {
+
+        submitting = true;
+        const result = await ApiHandler.confirmGasFreeTransfer(request, gasFreeQuote);
+        if (!result?.txid) {
+          throw new Error('Gas-free transfer did not return a transaction ID.');
+        }
+        submission.current = 'sent';
+
+        saveGasFreeTransaction({
+          txid: result.txid,
+          assetId,
+          recipientAmount,
+          recipientInvoice: invoice,
+          timestamp: Date.now(),
+          feeQuote: {
+            quoteId: gasFreeQuote.quoteId,
+            serviceFeeAmount: gasFreeQuote.serviceFeeAmount,
+            serviceFeeInvoice: gasFreeQuote.serviceFeeInvoice,
+            serviceFeeRecipientId: gasFreeQuote.serviceFeeRecipientId,
+            miningFeeSats: gasFreeQuote.miningFeeSats,
+            feeRateSatPerVByte: gasFreeQuote.feeRateSatPerVByte,
+            serviceFeePercentage: gasFreeQuote.serviceFeePercentage,
+            expiresAt: gasFreeQuote.expiresAt,
+            createdAt: gasFreeQuote.createdAt,
+          },
+        });
         setSuccessStatus(true);
         logCustomEvent(events.SEND_ASSET);
-        backupMutate();
-      } else if (response?.error === 'Insufficient sats for RGB') {
-        setTimeout(() => {
-          createUtxos.mutate();
-        }, 500);
-      } else if (response?.error) {
-        setVisible(false);
-        setTimeout(() => {
-          if (
-            response?.error ===
-            'details=Error from bdk: UTXO not found in the internal database'
-          ) {
-            Toast(
-              'We encountered an issue while syncing your UTXOs. Please refresh your wallet from the Home screen and try again. Contact support on Telegram if needed.',
-              true,
-            );
-          } else {
-            Toast(`Failed: ${response?.error}`, true);
-          }
-        }, 500);
+        return;
       }
-      } else {
+
+      if (paymentMethod !== PaymentMethodType.SATS) {
         throw new Error('Invalid payment method');
       }
-    } catch (error) {
-      if (error.code === RgbLibErrors.InsufficientAllocationSlots) {
-        setTimeout(() => {
-          createUtxos.mutate();
-        }, 500);
-      } else {
-        Toast(error.message || error.code || `${error}` || 'An unknown error occurred', true);
-        setLoading(false);
-        setVisible(false);
+      if (!Number.isFinite(feeRate) || feeRate <= 0) {
+        throw new Error('Select a valid fee rate.');
       }
+      const request = {
+        assetId,
+        blindedUTXO: decodedInvoice.recipientId,
+        amount: recipientAmount,
+        consignmentEndpoints: decodedInvoice.transportEndpoints[0],
+        feeRate,
+        isDonation,
+        schema: assetData?.assetSchema.toUpperCase(),
+        witnessSats: decodedInvoice.recipientId.includes(':wvout') ? 330 : 0,
+      };
+      const screenIsActive = () =>
+        AppState.currentState === 'active' && navigation.isFocused();
+      const prepareRetry = async () => {
+        submitting = false;
+        if (!screenIsActive()) return false;
+        try {
+          if (!(await ApiHandler.createUtxos())) {
+            throw new Error(walletTranslation.failedToCreateUTXO);
+          }
+        } catch (error) {
+          if (`${error}`.includes('Insufficient sats for RGB')) {
+            throw new Error(assets.insufficientSats.replace('{amount}', '2000'));
+          }
+          throw error;
+        }
+        return screenIsActive();
+      };
+      const response = await sendAssetWithUtxoRetry<AssetSendResult>(
+        () => {
+          submitting = true;
+          return ApiHandler.sendAsset(request);
+        },
+        app.appType === AppType.ON_CHAIN ? prepareRetry : undefined,
+      );
+      if (!response?.txid) {
+        if (response?.error === 'details=Error from bdk: UTXO not found in the internal database') {
+          throw new Error('Unable to sync your UTXOs. Refresh your wallet from the Home screen.');
+        }
+        throw new Error(response?.error || 'The wallet did not return a transaction ID.');
+      }
+
+      submission.current = 'sent';
+      setSuccessStatus(true);
+      logCustomEvent(events.SEND_ASSET);
+      backupMutate();
+    } catch (error) {
+      setVisible(false);
+      const message = error?.message || error?.code || `${error}`;
+      Toast(
+        submitting ? `${message} Check your transfer history before retrying.` : message,
+        true,
+      );
+    } finally {
+      if (submission.current === 'sending') {
+        submission.current = 'idle';
+      }
+      setLoading(false);
     }
-  }, [invoice, assetAmount, navigation, isDonation, paymentMethod, gasFreeQuote]);
+  };
 
   const validateAndSetInvoice = async (rawText: string, fromPaste = false) => {
     const cleanedText = rawText.replace(/\s/g, '');
+    const currentInput = invoiceRef.current;
     try {
       fromPaste && setValidatingInvoiceLoader(true);
       if (!cleanedText) {
@@ -507,33 +519,19 @@ const SendAssetScreen = () => {
         return;
       }
 
-      const res = await ApiHandler.decodeInvoice(cleanedText);
-      if (res.network.toUpperCase() !== config.NETWORK_TYPE) {
-        setInvoiceValidationError('Invalid invoice');
-        Toast('This invoice is not valid for the current network', true);
-        return;
+      const decodedInvoice = await ApiHandler.decodeInvoice(cleanedText);
+      if (invoiceRef.current !== currentInput) return;
+      validateDecodedInvoice(decodedInvoice);
+      invoiceRef.current = cleanedText;
+      setInvoice(cleanedText);
+      setInvoiceValidationError('');
+      if (decodedInvoice.assignment?.amount) {
+        setAssetAmount(formatAtomicAmount(decodedInvoice.assignment.amount, precision));
       }
-      const detectedInvoiceType = res.recipientId.includes(':wvout')
-        ? InvoiceMode.Witness
-        : InvoiceMode.Blinded;
-      
-      setInvoiceType(detectedInvoiceType);
-        if (res.assetId && res.assetId !== assetId) {
-          setInvoiceValidationError(assets.invoiceMisamatchMsg);
-        } else {
-          invoiceRef.current = cleanedText;
-          setInvoice(cleanedText);
-          setInvoiceValidationError('');
-          if(res.assignment?.amount){
-            setAssetAmount(
-              res?.assignment?.amount.toString() !== '0'
-                ? Number(res?.assignment?.amount / 10 ** precision).toString()
-                : '',
-            );
-          }
-        }
     } catch (error) {
-      setInvoiceValidationError('Invalid invoice');
+      if (invoiceRef.current === currentInput) {
+        setInvoiceValidationError(error?.message || 'Invalid invoice');
+      }
     } finally {
       fromPaste && setValidatingInvoiceLoader(false);
     }
@@ -573,14 +571,7 @@ const SendAssetScreen = () => {
       maxAmountBaseUnits = Math.max(0, spendable - feeInAsset);
     }
 
-    const formatted =
-      precision === 0
-        ? maxAmountBaseUnits.toString()
-        : (maxAmountBaseUnits / 10 ** precision)
-            .toFixed(precision)
-            .replace(/\.?0+$/, '');
-
-    setAssetAmount(formatted);
+    setAssetAmount(formatAtomicAmount(maxAmountBaseUnits, precision));
   };
 
   const handleCustomFeeInput = text => {
@@ -592,11 +583,10 @@ const SendAssetScreen = () => {
     }
     const numericValue = parseFloat(text);
     if (!isValidNumber || isNaN(numericValue) || numericValue < 1) {
-      setCustomFee(0);
+      setCustomFee('');
       return;
     }
     setCustomAmtValidationError('');
-    setSelectedFeeRate(Number(text));
     setCustomFee(text);
   };
 
@@ -610,37 +600,18 @@ const SendAssetScreen = () => {
   const clearInvoice = () => {
     invoiceRef.current = '';
     setInvoice('');
-    setInvoiceType(null);
     setInvoiceValidationError('');
   };
 
   return (
     <ScreenContainer>
       <AppHeader title={assets.sendAssetTitle} subTitle={''} />
-      {/* <View>
-        <ResponsePopupContainer
-          visible={loading || createUtxos.isLoading}
-          enableClose={true}
-          backColor={theme.colors.modalBackColor}
-          borderColor={theme.colors.modalBackColor}>
-          <InProgessPopupContainer
-            title={assets.sendAssetLoadingTitle}
-            subTitle={assets.sendAssetLoadingSubTitle}
-            illustrationPath={
-              isThemeDark
-                ? require('src/assets/images/jsons/sendingBTCorAsset.json')
-                : require('src/assets/images/jsons/sendingBTCorAsset_light.json')
-            }
-          />
-        </ResponsePopupContainer>
-      </View> */}
       <View>
         <ModalLoading visible={validatingInvoiceLoader} />
       </View>
       <KeyboardAvoidView style={styles.container}>
         <AssetItem
           name={formatTUsdt(assetData?.name)}
-          ticker={formatTUsdt(assetData?.ticker)}
           details={
             assetData?.assetSchema.toUpperCase() === AssetSchema.Collectible
               ? formatTUsdt(assetData?.details)
@@ -682,7 +653,7 @@ const SendAssetScreen = () => {
           placeholder={assets.invoice}
           style={styles.input}
           multiline={true}
-          returnKeyType={'Enter'}
+          returnKeyType="done"
           onContentSizeChange={event => {
             setInputHeight(event.nativeEvent.contentSize.height);
           }}
@@ -733,26 +704,6 @@ const SendAssetScreen = () => {
             </AppText>
           </View>
         </View>
-        {/* {invoiceType === InvoiceMode.Witness && (
-          <View style={styles.inputWrapper}>
-            <AppText variant="body2" style={styles.labelstyle}>
-              Sats Amount
-            </AppText>
-            <TextField
-              value={witnessSats}
-              onChangeText={text => setWitnessSats(text)}
-              placeholder={assets.amount}
-              keyboardType="numeric"
-              style={styles.input}
-              inputStyle={styles.inputStyle}
-              rightCTAStyle={styles.rightCTAStyle}
-              rightCTATextColor={theme.colors.accent1}
-              onPressErrorInfo={() => {}}
-              errInfoIconRef={iconRef}
-            />
-          </View>
-        )} */}
-
         {/* Select Payment Method */}
         <View style={styles.divider} />
 
@@ -791,7 +742,6 @@ const SendAssetScreen = () => {
                 selectedPriority={selectedPriority}
                 setSelectedPriority={() => {
                   if (averageTxFee && averageTxFee[TxPriority.LOW]) {
-                    setSelectedFeeRate(averageTxFee[TxPriority.LOW].feePerByte);
                     setSelectedPriority(TxPriority.LOW);
                   } else {
                     Toast(
@@ -811,9 +761,6 @@ const SendAssetScreen = () => {
                 selectedPriority={selectedPriority}
                 setSelectedPriority={() => {
                   if (averageTxFee && averageTxFee[TxPriority.MEDIUM]) {
-                    setSelectedFeeRate(
-                      averageTxFee[TxPriority.MEDIUM].feePerByte,
-                    );
                     setSelectedPriority(TxPriority.MEDIUM);
                   } else {
                     Toast(
@@ -833,9 +780,6 @@ const SendAssetScreen = () => {
                 selectedPriority={selectedPriority}
                 setSelectedPriority={() => {
                   if (averageTxFee && averageTxFee[TxPriority.HIGH]) {
-                    setSelectedFeeRate(
-                      averageTxFee[TxPriority.HIGH].feePerByte,
-                    );
                     setSelectedPriority(TxPriority.HIGH);
                   } else {
                     Toast(
@@ -957,7 +901,7 @@ const SendAssetScreen = () => {
           visible={visible}
           enableCloseIcon={false}
           onDismiss={() => {
-            if (loading || successStatus) return;
+            if (submission.current !== 'idle') return;
             setVisible(false);
           }}
         >
@@ -966,11 +910,7 @@ const SendAssetScreen = () => {
             assetName={formatTUsdt(assetData?.name)}
             amount={assetAmount && assetAmount.replace(/,/g, '')}
             ticker={assetData?.ticker}
-            feeRate={
-              selectedPriority === TxPriority.CUSTOM
-                ? customFee
-                : getFeeRateByPriority(selectedPriority)
-            }
+            feeRate={String(feeRate ?? 0)}
             selectedPriority={selectedPriority}
             onSuccessStatus={successStatus}
             gasFreeFee={
@@ -1027,7 +967,8 @@ const SendAssetScreen = () => {
             requestingQuote ? 'Preparing Transaction...' : common.next
           }
           primaryOnPress={async () => {
-            if (Number(assetAmount) > Number(assetData?.balance.spendable)) {
+            if (!recipientAmount) return;
+            if (recipientAmount > Number(assetData?.balance.spendable)) {
               Keyboard.dismiss();
               if (Number(assetData?.balance.spendable) === 0) {
                 setAmountValidationError(
@@ -1053,17 +994,13 @@ const SendAssetScreen = () => {
               }
               setRequestingQuote(true);
               try {
-                const transferAmount = Math.round(
-                  parseFloat(assetAmount && assetAmount.replace(/,/g, '')) *
-                    10 ** precision,
-                );
                 const quote = await ApiHandler.requestGasFreeQuote(
                   app.publicId,
                   assetId,
-                  transferAmount,
+                  recipientAmount,
                   invoice,
                 );
-                setGasFreeQuote(quote);
+                setQuotedTransfer({ quote, invoice, amount: recipientAmount });
 
                 // Calculate expiration time
                 const expiresAt = new Date(quote.expiresAt).getTime();
@@ -1082,7 +1019,6 @@ const SendAssetScreen = () => {
           }}
           disabled={
             isButtonDisabled ||
-            createUtxos.isLoading ||
             loading ||
             requestingQuote ||
             amountValidationError.length > 0 ||

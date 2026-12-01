@@ -224,7 +224,9 @@ export class RLNNodeApiServices {
     });
   }
 
-  public async refreshtransfers(body: { skip_sync: boolean }): Promise<{}> {
+  public async refreshtransfers(body: {
+    skip_sync: boolean;
+  }): Promise<{ error?: string }> {
     return this.request('/refreshtransfers', {
       method: 'POST',
       body: JSON.stringify(body),

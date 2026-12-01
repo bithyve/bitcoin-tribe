@@ -1,18 +1,7 @@
-import React, {
-  useContext,
-  useState,
-  useMemo,
-  useCallback,
-  useEffect,
-  useRef,
-} from 'react';
+import React, { useContext, useState, useMemo, useEffect, useRef } from 'react';
 import { useTheme } from 'react-native-paper';
 import { useMutation } from 'react-query';
-import {
-  StackActions,
-  useNavigation,
-  useRoute,
-} from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import {
   ImageBackground,
@@ -49,7 +38,10 @@ import AppType from 'src/models/enums/AppType';
 import { AppContext } from 'src/contexts/AppContext';
 import InProgessPopupContainer from 'src/components/InProgessPopupContainer';
 import UDACollectiblesInfoModal from 'src/screens/collectiblesCoins/components/UDACollectiblesInfoModal';
-import DeepLinking, { DeepLinkFeature, DeepLinkType } from 'src/utils/DeepLinking';
+import DeepLinking, {
+  DeepLinkFeature,
+  DeepLinkType,
+} from 'src/utils/DeepLinking';
 import {
   MOCK_BANNER,
   MOCK_BANNER_LIGHT,
@@ -64,22 +56,29 @@ import { ServiceFeeType } from 'src/models/interfaces/Transactions';
 import useWallets from 'src/hooks/useWallets';
 import { Wallet } from 'src/services/wallets/interfaces/wallet';
 import { events, logCustomEvent } from 'src/services/analytics';
+import {
+  beginAssetIssuance,
+  issuanceRegistrationUnconfirmed,
+  issueWithUtxoRetry,
+} from 'src/services/rgb/assetIssuance';
 
 function IssueCollectibleScreen() {
   const { collectionId } = useRoute().params;
   const { appType, isWalletOnline } = useContext(AppContext);
-  const popAction = StackActions.pop(2);
   const theme: AppTheme = useTheme();
   const navigation = useNavigation();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
-  const { translations, formatString } = useContext(LocalizationContext);
-  const { home, common, assets, wallet: walletTranslation } = translations;
+  const { translations } = useContext(LocalizationContext);
+  const { home, common, assets } = translations;
   const [inputHeight, setInputHeight] = useState(100);
   const styles = getStyles(theme, inputHeight);
   const [assetName, setAssetName] = useState('');
   const [assetTicker, setAssetTicker] = useState('');
   const [description, setDescription] = useState('');
   const [loading, setLoading] = useState(false);
+  const [issued, setIssued] = useState(false);
+  const issuing = useRef(false);
+  const feePaid = useRef(false);
   const [assetNameValidationError, setAssetNameValidationError] = useState('');
   const [assetDescValidationError, setAssetDescValidationError] = useState('');
   const [assetTickerValidationError, setAssetTickerValidationError] =
@@ -96,14 +95,6 @@ function IssueCollectibleScreen() {
   const [image, setImage] = useState('');
   const wallet: Wallet = useWallets({}).wallets[0];
   const [attachments, setAttachments] = useState([]);
-  const {
-    mutate: createUtxos,
-    error: createUtxoError,
-    data: createUtxoData,
-    reset: createUtxoReset,
-  } = useMutation(ApiHandler.createUtxos);
-  const { mutate: fetchUTXOs } = useMutation(ApiHandler.viewUtxos);
-  // const createUtxos = useMutation(ApiHandler.createUtxos);
   const viewUtxos = useMutation(ApiHandler.viewUtxos);
   const refreshRgbWalletMutation = useMutation(ApiHandler.refreshRgbWallet);
   const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
@@ -123,51 +114,30 @@ function IssueCollectibleScreen() {
   );
 
   useEffect(() => {
-    if (createUtxoData) {
-      setLoading(true);
-      setTimeout(onPressIssue, 500);
-    } else if (createUtxoError) {
-      setLoading(false);
-      createUtxoReset();
-      refreshRgbWalletMutation.mutate();
-      fetchUTXOs();
-      navigation.goBack();
-      if (createUtxoError.toString().includes('Insufficient sats for RGB')) {
-        Toast(formatString(assets.insufficientSats, { amount: 2000 }), true);
-      } else {
-        Toast(assets.assetProcessErrorMsg, true);
-      }
-    } else if (createUtxoData === false) {
-      Toast(walletTranslation.failedToCreateUTXO, true);
-      navigation.goBack();
-    }
-  }, [createUtxoData, createUtxoError]);
-
-  useEffect(() => {
     viewUtxos.mutate();
   }, []);
 
-  const issueUda = useCallback(async () => {
+  const issueUda = async () => {
     Keyboard.dismiss();
     setLoading(true);
-    try {
-      if (colorable.length === 0) {
-        await ApiHandler.createUtxos();
-      }
-      const collection = dbManager.getObjectByPrimaryId(
-        RealmSchema.Collection,
-        '_id',
-        collectionId,
-      );
-      const deepLinking = DeepLinking.buildUrl(
-        DeepLinkFeature.COLLECTION_ITEM,
-        {
-          collectionId: collectionId,
-          assetId: collection.assetId,
-        },
-        DeepLinkType.APP_LINK
-      );
-      const response = await ApiHandler.mintCollectionItem({
+    if (colorable.length === 0 && !(await ApiHandler.createUtxos())) {
+      throw new Error(assets.assetProcessErrorMsg);
+    }
+    const collection = dbManager.getObjectByPrimaryId(
+      RealmSchema.Collection,
+      '_id',
+      collectionId,
+    );
+    const deepLinking = DeepLinking.buildUrl(
+      DeepLinkFeature.COLLECTION_ITEM,
+      {
+        collectionId: collectionId,
+        assetId: collection.assetId,
+      },
+      DeepLinkType.APP_LINK,
+    );
+    const issue = () =>
+      ApiHandler.mintCollectionItem({
         collectionId: collectionId,
         name: assetName.trim(),
         details: description.trim() + ' ' + deepLinking,
@@ -195,43 +165,10 @@ function IssueCollectibleScreen() {
           }),
         ),
       });
-      setPaying(false);
-      setShowPayment(false);
-      if (response?.assetId) {
-        
-        setLoading(false);
-        Toast('Collection UDA created successfully');
-        logCustomEvent(events.COLLECTION_MINTED);
-        viewUtxos.mutate();
-        refreshRgbWalletMutation.mutate();
-        backupMutate();
-        navigation.goBack();
-        // navigation.dispatch(popAction);
-      } else if (
-        response?.error === 'Insufficient sats for RGB' ||
-        response?.name === 'NoAvailableUtxos'
-      ) {
-        setTimeout(() => {
-          createUtxos();
-        }, 500);
-      } else if (response?.error) {
-        setLoading(false);
-        Toast(`Failed: ${response?.error}`, true);
-      }
-    } catch (error) {
-      setPaying(false);
-      setShowPayment(false);
-      setLoading(false);
-      Toast(`Unexpected error: ${error.message}`, true);
-    }
-  }, [
-    assetName,
-    assets.assetCreateMsg,
-    description,
-    image,
-    navigation,
-    attachments,
-  ]);
+    return colorable.length === 0
+      ? issue()
+      : issueWithUtxoRetry(issue, ApiHandler.createUtxos);
+  };
 
   const isButtonDisabled = useMemo(() => {
     if (
@@ -247,7 +184,14 @@ function IssueCollectibleScreen() {
       // !attachments?.length ||
       !image
     );
-  }, [assetName, assetTicker, description, attachments?.length, image]);
+  }, [
+    assetName,
+    assetTicker,
+    description,
+    attachments?.length,
+    image,
+    isWalletOnline,
+  ]);
 
   const handlePickImage = async () => {
     Keyboard.dismiss();
@@ -271,41 +215,56 @@ function IssueCollectibleScreen() {
     }
   };
 
-  const onPressIssue = () => {
-    issueUda();
-  };
-
   const payFees = async () => {
+    if (!beginAssetIssuance(issuing)) return;
     setPaying(true);
+    let response;
     try {
-      const fees = JSON.parse(Storage.get(Keys.SERVICE_FEE) as string);
-      const totalFee = fees.collectionItemFee.fee;
-      if (
-        wallet.specs.balances.confirmed + wallet.specs.balances.unconfirmed <
-        totalFee
-      ) {
-        setShowPayment(false);
-        Toast(assets.insufficientBalance, true);
-        return;
+      if (!feePaid.current) {
+        const totalFee = fees.collectionItemFee.fee;
+        if (
+          wallet.specs.balances.confirmed + wallet.specs.balances.unconfirmed <
+          totalFee
+        ) {
+          throw new Error(assets.insufficientBalance);
+        }
+        const payment = await ApiHandler.payServiceFee({
+          feeDetails: { address: fees.collectionFee.address, fee: totalFee },
+          feeType: ServiceFeeType.MINT_COLLECTION_ITEM_FEE,
+          collectionId,
+        });
+        if (!payment?.txid) throw new Error(assets.assetProcessErrorMsg);
+        feePaid.current = true;
       }
-      const feeDetails = {
-        address: fees.collectionFee.address,
-        fee: totalFee,
-      };
-      const response = await ApiHandler.payServiceFee({
-        feeDetails,
-        feeType: ServiceFeeType.MINT_COLLECTION_ITEM_FEE,
-        collectionId: collectionId,
-      });
-      if (response.txid) {
-        issueUda();
+      response = await issueUda();
+      if (!response?.assetId) {
+        throw new Error(response?.error || assets.assetProcessErrorMsg);
       }
     } catch (error) {
+      issuing.current = false;
       setShowPayment(false);
-      Toast(error.message, true);
-      console.log(error);
+      setLoading(false);
+      Toast(error?.message || assets.assetProcessErrorMsg, true);
+      return;
+    } finally {
       setPaying(false);
     }
+
+    setIssued(true);
+    setLoading(false);
+    setShowPayment(false);
+    Toast(
+      response.registrationUnconfirmed
+        ? issuanceRegistrationUnconfirmed
+        : assets.assetCreateMsg,
+      false,
+      response.registrationUnconfirmed,
+    );
+    logCustomEvent(events.COLLECTION_MINTED);
+    viewUtxos.mutate();
+    refreshRgbWalletMutation.mutate();
+    backupMutate();
+    if (navigation.isFocused()) navigation.goBack();
   };
 
   const handleUniqueAssetNameChange = text => {
@@ -356,7 +315,7 @@ function IssueCollectibleScreen() {
       <AppHeader title={assets.issueUDA} style={styles.gutter} />
       <View>
         <ResponsePopupContainer
-          visible={loading || createUtxos.isLoading}
+          visible={loading}
           enableClose={true}
           backColor={theme.colors.modalBackColor}
           borderColor={theme.colors.modalBackColor}>
@@ -473,7 +432,7 @@ function IssueCollectibleScreen() {
               setShowPayment(true);
             }}
             width={'100%'}
-            disabled={isButtonDisabled || createUtxos.isLoading || loading}
+            disabled={isButtonDisabled || paying || loading || issued}
             height={hp(20)}
           />
         </View>

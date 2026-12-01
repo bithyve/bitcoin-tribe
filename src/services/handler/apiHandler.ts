@@ -86,10 +86,12 @@ import { v4 as uuidv4 } from 'uuid';
 import DeepLinking, { DeepLinkFeature, DeepLinkType } from 'src/utils/DeepLinking';
 import RealmDatabase from 'src/storage/realm/realm';
 import { getJSONFromRealmObject } from 'src/storage/realm/utils';
-import { restoreKeys, BitcoinNetwork, RgbLibErrors } from 'orbis1-sdk-rn';
+import { restoreKeys, BitcoinNetwork } from 'orbis1-sdk-rn';
 import axios from 'axios';
 import { backupRgbOnCloudWithBanners } from 'src/services/backup/rgbCloudBackup';
 import { restoreDownloadedRgbBackup } from '../backup/restoreDownloadedRgbBackup';
+import { requestReceiveInvoice } from '../rgb/requestReceiveInvoice';
+import { finishIssuedAsset } from '../rgb/assetIssuance';
 
 const ECPair = ECPairFactory(ecc);
 
@@ -98,6 +100,7 @@ export class ApiHandler {
   private static appType: AppType;
   private static api: RLNNodeApiServices;
   private static authToken: string;
+  private static readonly assetTransactionRefreshes = new Map<string, Promise<{}[]>>();
   constructor(app: RGBWallet, appType: AppType, authToken: string) {
     if (!ApiHandler.app) {
       ApiHandler.app = app;
@@ -1192,6 +1195,7 @@ export class ApiHandler {
         return utxos.created;
       } else {
         const wallet: Wallet = dbManager.getObjectByIndex(RealmSchema.Wallet);
+        const walletSnapshot = getJSONFromRealmObject(wallet) as unknown as Wallet;
         const averageTxFeeJSON = Storage.get(Keys.AVERAGE_TX_FEE_BY_NETWORK);
         const averageTxFeeByNetwork: AverageTxFeesByNetwork =
           JSON.parse(averageTxFeeJSON);
@@ -1201,8 +1205,12 @@ export class ApiHandler {
           ApiHandler.appType,
           ApiHandler.api,
         );
-        await ApiHandler.refreshRgbWallet();
-        ApiHandler.refreshWallets({ wallets: wallet.toJSON() });
+        await ApiHandler.refreshRgbWallet().catch(error => {
+          console.log('UTXO creation RGB refresh', error);
+        });
+        ApiHandler.refreshWallets({ wallets: [walletSnapshot], metaData: null }).catch(error => {
+          console.log('UTXO creation Bitcoin refresh', error);
+        });
         if (utxos.created) {
           return utxos.created;
         }
@@ -1226,98 +1234,74 @@ export class ApiHandler {
     expiry,
     blinded = true,
     useWatchTower = false,
-    _retryCount = 0,
+    reserveUtxos = false,
+  }: {
+    assetId: string;
+    amount: number;
+    linkedAsset: string;
+    linkedAmount: number;
+    expiry: number;
+    blinded?: boolean;
+    useWatchTower?: boolean;
+    reserveUtxos?: boolean;
   }) {
-    try {
-      assetId = assetId ?? null;
-      amount = parseFloat(amount) ?? 0.0;
-      const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
-        RealmSchema.RgbWallet,
-      );
-      let response = await RGBServices.receiveAsset(
-        ApiHandler.appType,
-        ApiHandler.api,
-        assetId,
-        amount,
-        expiry,
-        blinded,
-      );
-      if (response.error) {
-        throw new Error(response.error);
-      } else {
-        const invoices = [...rgbWallet?.invoices, response];
-        dbManager.updateObjectByPrimaryId(
-          RealmSchema.RgbWallet,
-          'mnemonic',
-          rgbWallet.mnemonic,
-          { receiveData: response, invoices: invoices },
-        );
-        ApiHandler.scheduleInvoicesCloudBackup();
+    const response = await requestReceiveInvoice({
+      assetId: assetId || null,
+      amount,
+      blinded,
+      reserveUtxos,
+      createUtxos: ApiHandler.createUtxos,
+      receive: (invoiceAssetId, invoiceAmount) =>
+        RGBServices.receiveAsset(
+          ApiHandler.appType,
+          ApiHandler.api,
+          invoiceAssetId,
+          invoiceAmount,
+          expiry,
+          blinded,
+        ),
+    });
+    const rgbWallet: RGBWallet = dbManager.getObjectByIndex(
+      RealmSchema.RgbWallet,
+    );
+    const invoices = [...(rgbWallet.invoices ?? []), response];
+    dbManager.updateObjectByPrimaryId(
+      RealmSchema.RgbWallet,
+      'mnemonic',
+      rgbWallet.mnemonic,
+      { receiveData: response, invoices },
+    );
+    ApiHandler.scheduleInvoicesCloudBackup();
 
-        if (linkedAsset && linkedAmount !== 0) {
-          const {
-            recipientId,
-            batchTransferIdx,
-            expirationTimestamp,
-            invoice,
-          } = response;
-
-          const updateData = {
-            batchTransferIdx: batchTransferIdx || null,
-            expirationTimestamp: expirationTimestamp || null,
-            invoice: invoice || '',
-            recipientId: recipientId || '',
-            linkedAsset: linkedAsset || '',
-            linkedAmount: linkedAmount || 0,
-          };
-          dbManager.createObject(RealmSchema.ReceiveUTXOData, updateData);
-        }
-        if (useWatchTower && response.invoice) {
-          const watchtowerResult = await RGBServices.addInvoiceToWatchTower(
-            response.invoice,
-          );
-          if (!watchtowerResult.success) {
-            throw new Error(
-              watchtowerResult.error || 'Failed to register with watchtower',
-            );
-          }
-        }
-      }
-      ApiHandler.viewUtxos();
-    } catch (error) {
-      const errorCode = (error as any)?.code;
-      if (errorCode === RgbLibErrors.InsufficientAllocationSlots) {
-        // Prevent infinite retry loops if UTXO creation doesn't resolve the underlying issue.
-        if (_retryCount >= 1) {
-          throw new Error('Unable to create new utxos for your invoice');
-        }
-
-        try {
-          const res = await ApiHandler.createUtxos();
-          if (!res) {
-            throw new Error('Unable to create new utxos for your invoice');
-          }
-
-          return await ApiHandler.receiveAsset({
-            assetId,
-            amount,
-            linkedAsset,
-            linkedAmount,
-            expiry,
-            blinded,
-            useWatchTower,
-            _retryCount: _retryCount + 1,
-          });
-        } catch (utxoError) {
-          const msg =
-            (utxoError as any)?.message ||
-            (utxoError as any)?.code ||
-            `${utxoError}`;
-          throw new Error(`Unable to create new utxos for your invoice: ${msg}`);
-        }
-      }
-      throw error;
+    if (linkedAsset && linkedAmount !== 0 && response.recipientId) {
+      dbManager.createObject(RealmSchema.ReceiveUTXOData, {
+        recipientId: response.recipientId,
+        linkedAsset,
+        linkedAmount: String(linkedAmount),
+        receiveData: response,
+      });
     }
+    ApiHandler.viewUtxos().catch(error => {
+      console.log('Invoice UTXO refresh', error);
+    });
+
+    if (useWatchTower) {
+      try {
+        const watchtowerResult = await RGBServices.addInvoiceToWatchTower(
+          response.invoice,
+        );
+        if (watchtowerResult.success) {
+          return response;
+        }
+      } catch (error) {
+        console.log('Invoice Watchtower registration', error);
+      }
+      return {
+        ...response,
+        watchTowerWarning: 'Failed to register invoice with Watchtower',
+      };
+    }
+    return response;
   }
 
   /** Fire-and-forget sync of Realm invoices to Relay app-image backup. */
@@ -1895,6 +1879,66 @@ export class ApiHandler {
     }
   }
 
+  private static async registerIssuedAsset(
+    response: { assetId: string; name: string },
+    schema: RealmSchema,
+    feeType: ServiceFeeType,
+  ) {
+    return finishIssuedAsset(response, async () => {
+      await ApiHandler.refreshRgbWallet();
+      const localAsset = dbManager.getObjectByPrimaryId(
+        schema,
+        'assetId',
+        response.assetId,
+      );
+      if (!localAsset) return false;
+
+      const wallet = dbManager.getObjectByIndex<Wallet>(RealmSchema.Wallet) as
+        | Wallet
+        | undefined;
+      const fee = wallet?.specs.transactions.find(
+        tx =>
+          tx.transactionKind === TransactionKind.SERVICE_FEE &&
+          tx.metadata?.assetId === '',
+      );
+      if (fee) {
+        await ApiHandler.updateTransaction({
+          txid: fee.txid,
+          updateProps: {
+            metadata: {
+              feeType,
+              assetId: response.assetId,
+              note: `Issued ${response.name} on ${moment().format(
+                'DD MMM YY  •  hh:mm A',
+              )}`,
+            },
+          },
+        });
+      }
+
+      const app = dbManager.getObjectByIndex<TribeApp>(
+        RealmSchema.TribeApp,
+      ) as TribeApp;
+      const asset =
+        schema === RealmSchema.Coin || schema === RealmSchema.IFA
+          ? {
+              ...(await RGBServices.getRgbAssetMetaData(
+                response.assetId,
+                ApiHandler.appType,
+                ApiHandler.api,
+              )),
+              ...response,
+            }
+          : localAsset;
+      const registration = await Relay.registerAsset(
+        app.id,
+        { ...asset } as Collection,
+        app.authToken,
+      );
+      return registration?.status === true;
+    });
+  }
+
   static async issueNewCoin({
     name,
     ticker,
@@ -1906,56 +1950,23 @@ export class ApiHandler {
     supply: string;
     precision: number;
   }) {
-    try {
-      const assetResponse = await RGBServices.issueAssetNia(
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetNia(
         ticker,
         name,
-        `${supply}`,
+        supply,
         precision,
         ApiHandler.appType,
         ApiHandler.api,
-      );
-      const response = ApiHandler.parseAssetResponse(assetResponse);
-      if (response?.assetId) {
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        const metadata = await RGBServices.getRgbAssetMetaData(
-          response?.assetId,
-          ApiHandler.appType,
-          ApiHandler.api,
-        );
-        await Relay.registerAsset(
-          app.id,
-          { ...metadata, ...response },
-          app.authToken,
-        );
-        const wallet: Wallet = dbManager
-          .getObjectByIndex(RealmSchema.Wallet)
-          .toJSON();
-        const tx = wallet.specs.transactions.find(
-          tx =>
-            tx.transactionKind === TransactionKind.SERVICE_FEE &&
-            tx.metadata?.assetId === '',
-        );
-        if (tx) {
-          ApiHandler.updateTransaction({
-            txid: tx.txid,
-            updateProps: {
-              metadata: {
-                feeType: ServiceFeeType.REGISTER_ASSET_FEE,
-                assetId: response.assetId,
-                note: `Issued ${response.name} on ${moment().format(
-                  'DD MMM YY  •  hh:mm A',
-                )}`,
-              },
-            },
-          });
-        }
-        await ApiHandler.refreshRgbWallet();
-      }
-      return response;
-    } catch (error) {
-      throw error;
-    }
+      ),
+    );
+    return response?.assetId
+      ? ApiHandler.registerIssuedAsset(
+          response,
+          RealmSchema.Coin,
+          ServiceFeeType.REGISTER_ASSET_FEE,
+        )
+      : response;
   }
 
   static async issueIFA({
@@ -1964,7 +1975,7 @@ export class ApiHandler {
     supply,
     precision,
     replaceRightsNum,
-    rejectListUrl
+    rejectListUrl,
   }: {
     name: string;
     ticker: string;
@@ -1973,8 +1984,8 @@ export class ApiHandler {
     replaceRightsNum: number;
     rejectListUrl: string | null;
   }) {
-    try {
-      const assetResponse = await RGBServices.issueAssetIfa(
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetIfa(
         ticker,
         name,
         Number(precision),
@@ -1983,49 +1994,15 @@ export class ApiHandler {
         Number(replaceRightsNum),
         rejectListUrl,
         ApiHandler.appType,
-      );
-      console.log(assetResponse)
-      const response = ApiHandler.parseAssetResponse(assetResponse);
-      if (response?.assetId) {
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        const metadata = await RGBServices.getRgbAssetMetaData(
-          response?.assetId,
-          ApiHandler.appType,
-          ApiHandler.api,
-        );
-        await Relay.registerAsset(
-          app.id,
-          { ...metadata, ...response },
-          app.authToken,
-        );
-        const wallet: Wallet = dbManager
-          .getObjectByIndex(RealmSchema.Wallet)
-          .toJSON();
-        const tx = wallet.specs.transactions.find(
-          tx =>
-            tx.transactionKind === TransactionKind.SERVICE_FEE &&
-            tx.metadata?.assetId === '',
-        );
-        if (tx) {
-          ApiHandler.updateTransaction({
-            txid: tx.txid,
-            updateProps: {
-              metadata: {
-                feeType: ServiceFeeType.REGISTER_ASSET_FEE,
-                assetId: response.assetId,
-                note: `Issued ${response.name} on ${moment().format(
-                  'DD MMM YY  •  hh:mm A',
-                )}`,
-              },
-            },
-          });
-        }
-        await ApiHandler.refreshRgbWallet();
-      }
-      return response;
-    } catch (error) {
-      throw error;
-    }
+      ),
+    );
+    return response?.assetId
+      ? ApiHandler.registerIssuedAsset(
+          response,
+          RealmSchema.IFA,
+          ServiceFeeType.REGISTER_ASSET_FEE,
+        )
+      : response;
   }
 
   static async issueNewCollectible({
@@ -2041,53 +2018,24 @@ export class ApiHandler {
     filePath: string;
     precision: number;
   }) {
-    try {
-      const assetResponse = await RGBServices.issueAssetCfa(
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetCfa(
         name,
         description,
-        `${supply}`,
+        supply,
         precision,
         filePath,
         ApiHandler.appType,
         ApiHandler.api,
-      );
-      const response = ApiHandler.parseAssetResponse(assetResponse);
-      if (response?.assetId) {
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        await ApiHandler.refreshRgbWallet();
-        const collectible = dbManager.getObjectByPrimaryId(
+      ),
+    );
+    return response?.assetId
+      ? ApiHandler.registerIssuedAsset(
+          response,
           RealmSchema.Collectible,
-          'assetId',
-          response?.assetId,
-        ) as unknown as Collectible;
-        await Relay.registerAsset(app.id, { ...collectible }, app.authToken);
-        const wallet: Wallet = dbManager
-          .getObjectByIndex(RealmSchema.Wallet)
-          .toJSON();
-        const tx = wallet.specs.transactions.find(
-          tx =>
-            tx.transactionKind === TransactionKind.SERVICE_FEE &&
-            tx.metadata?.assetId === '',
-        );
-        if (tx) {
-          ApiHandler.updateTransaction({
-            txid: tx.txid,
-            updateProps: {
-              metadata: {
-                feeType: ServiceFeeType.CREATE_COLLECTION_FEE,
-                assetId: response.assetId,
-                note: `Issued ${response.name} on ${moment().format(
-                  'DD MMM YY  •  hh:mm A',
-                )}`,
-              },
-            },
-          });
-        }
-      }
-      return response;
-    } catch (error) {
-      throw error;
-    }
+          ServiceFeeType.CREATE_COLLECTION_FEE,
+        )
+      : response;
   }
 
   static async issueAssetUda({
@@ -2103,8 +2051,8 @@ export class ApiHandler {
     mediaFilePath: string;
     attachmentsFilePaths: string[];
   }) {
-    try {
-      const assetResponse = await RGBServices.issueAssetUda(
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetUda(
         name,
         ticker,
         details,
@@ -2112,44 +2060,15 @@ export class ApiHandler {
         attachmentsFilePaths,
         ApiHandler.appType,
         ApiHandler.api,
-      );
-      const response = ApiHandler.parseAssetResponse(assetResponse);
-      if (response?.assetId) {
-        await ApiHandler.refreshRgbWallet();
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        const collectible = dbManager.getObjectByPrimaryId(
+      ),
+    );
+    return response?.assetId
+      ? ApiHandler.registerIssuedAsset(
+          response,
           RealmSchema.UniqueDigitalAsset,
-          'assetId',
-          response?.assetId,
-        ) as unknown as Collectible;
-        await Relay.registerAsset(app.id, { ...collectible }, app.authToken);
-        const wallet: Wallet = dbManager
-          .getObjectByIndex(RealmSchema.Wallet)
-          .toJSON();
-        const tx = wallet.specs.transactions.find(
-          tx =>
-            tx.transactionKind === TransactionKind.SERVICE_FEE &&
-            tx.metadata?.assetId === '',
-        );
-        if (tx) {
-          ApiHandler.updateTransaction({
-            txid: tx.txid,
-            updateProps: {
-              metadata: {
-                feeType: ServiceFeeType.REGISTER_ASSET_FEE,
-                assetId: response.assetId,
-                note: `Issued ${response.name} on ${moment().format(
-                  'DD MMM YY  •  hh:mm A',
-                )}`,
-              },
-            },
-          });
-        }
-      }
-      return response;
-    } catch (error) {
-      throw error;
-    }
+          ServiceFeeType.REGISTER_ASSET_FEE,
+        )
+      : response;
   }
 
   static async mintCollectionItem({
@@ -2167,8 +2086,8 @@ export class ApiHandler {
     attachmentsFilePaths: string[];
     collectionId: string;
   }) {
-    try {
-      const assetResponse = await RGBServices.issueAssetUda(
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetUda(
         name,
         ticker,
         details,
@@ -2176,29 +2095,29 @@ export class ApiHandler {
         attachmentsFilePaths,
         ApiHandler.appType,
         ApiHandler.api,
+      ),
+    );
+    if (!response?.assetId) return response;
+
+    return finishIssuedAsset(response, async () => {
+      await ApiHandler.refreshRgbWallet();
+      const app = dbManager.getObjectByIndex<TribeApp>(
+        RealmSchema.TribeApp,
+      ) as TribeApp;
+      const asset = dbManager.getObjectByPrimaryId(
+        RealmSchema.UniqueDigitalAsset,
+        'assetId',
+        response.assetId,
+      ) as unknown as UniqueDigitalAsset;
+      if (!asset) return false;
+      const registration = await Relay.mintCollectionItem(
+        collectionId,
+        asset,
+        app.id,
+        app.authToken,
       );
-      const response = ApiHandler.parseAssetResponse(assetResponse);
-      console.log('response', response);
-      if (response?.assetId) {
-        await ApiHandler.refreshRgbWallet();
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        const asset = dbManager.getObjectByPrimaryId(
-          RealmSchema.UniqueDigitalAsset,
-          'assetId',
-          response?.assetId,
-        ) as unknown as UniqueDigitalAsset;
-        const mintCollectionItemResponse = await Relay.mintCollectionItem(
-          collectionId,
-          asset,
-          app.id,
-          app.authToken,
-        );
-        return response;
-      }
-    } catch (error) {
-      console.log('mintCollectionItem', error);
-      throw error;
-    }
+      return registration?.status === true;
+    });
   }
 
   static generateCollectionSlug(
@@ -2226,7 +2145,6 @@ export class ApiHandler {
     isFixedSupply,
     mediaFilePath,
     attachmentsFilePaths,
-    createUtxos,
   }: {
     name: string;
     ticker?: string;
@@ -2235,19 +2153,15 @@ export class ApiHandler {
     isFixedSupply: boolean;
     mediaFilePath: string;
     attachmentsFilePaths: string[];
-    createUtxos: boolean;
-  }): Promise<Collection | null> {
-    try {
-      if (createUtxos) {
-        await ApiHandler.createUtxos();
-      }
-      const collectionId = uuidv4().split('-')[0];
-      const slug = DeepLinking.buildUrl(DeepLinkFeature.COLLECTION, {
-        id: collectionId,
-        no: totalSupplyAmt,
-        fxd: isFixedSupply,
-      }, DeepLinkType.APP_LINK);
-      const response = await RGBServices.issueAssetUda(
+  }) {
+    const collectionId = uuidv4().split('-')[0];
+    const slug = DeepLinking.buildUrl(DeepLinkFeature.COLLECTION, {
+      id: collectionId,
+      no: totalSupplyAmt,
+      fxd: isFixedSupply,
+    }, DeepLinkType.APP_LINK);
+    const response = ApiHandler.parseAssetResponse(
+      await RGBServices.issueAssetUda(
         name,
         ticker,
         details.trim() + ' ' + slug,
@@ -2255,36 +2169,66 @@ export class ApiHandler {
         attachmentsFilePaths,
         ApiHandler.appType,
         ApiHandler.api,
+      ),
+    );
+    if (!response?.assetId) return response;
+
+    const issued = {
+      assetId: response.assetId as string,
+      collectionId,
+      collection: undefined as Collection | undefined,
+    };
+    return finishIssuedAsset(issued, async () => {
+      await ApiHandler.refreshRgbWallet();
+      const app = dbManager.getObjectByIndex<TribeApp>(
+        RealmSchema.TribeApp,
+      ) as TribeApp;
+      const collection = dbManager.getObjectByPrimaryId(
+        RealmSchema.Collection,
+        '_id',
+        collectionId,
+      ) as unknown as Collection;
+      if (!collection) return false;
+      issued.collection = collection;
+      const registration = await Relay.registerCollection(
+        app.id,
+        { ...collection },
+        app.authToken,
       );
-      if (response?.assetId) {
-        await ApiHandler.refreshRgbWallet();
-        const app: TribeApp = dbManager.getObjectByIndex(RealmSchema.TribeApp);
-        const collection = dbManager.getObjectByPrimaryId(
-          RealmSchema.Collection,
-          '_id',
-          collectionId,
-        ) as unknown as Collection;
-        const registerCollectionResponse = await Relay.registerCollection(
-          app.id,
-          { ...collection },
-          app.authToken,
-        );
-        await ApiHandler.getAssetTransactions({
-          assetId: collection.assetId,
-          schema: RealmSchema.Collection,
-          isCollection: true,
-          collectionId: collectionId,
-        });
-        if (registerCollectionResponse.created) {
-          return collection;
-        }
-        throw new Error('Failed to register collection');
-      }
-      throw new Error('Failed to issue collection');
-    } catch (error) {
-      console.log('issueNewCollection', error);
-      throw error;
+      await ApiHandler.getAssetTransactions({
+        assetId: issued.assetId,
+        schema: RealmSchema.Collection,
+        isCollection: true,
+        collectionId,
+      }).catch(() => {});
+      return registration?.created === true;
+    });
+  }
+
+  static refreshAssetTransactions({
+    assetId,
+    schema,
+  }: {
+    assetId: string;
+    schema: RealmSchema;
+  }) {
+    const key = `${schema}:${assetId}`;
+    const activeRefresh = ApiHandler.assetTransactionRefreshes.get(key);
+    if (activeRefresh) {
+      return activeRefresh;
     }
+
+    const refresh = (async () => {
+      // Include transfers from generic invoices whose asset ID is still unknown.
+      await RGBServices.refresh(ApiHandler.appType, ApiHandler.api, null, []);
+      if (ApiHandler.appType === AppType.ON_CHAIN) {
+        await ApiHandler.refreshRgbWallet();
+      }
+      return ApiHandler.getAssetTransactions({ assetId, schema });
+    })().finally(() => ApiHandler.assetTransactionRefreshes.delete(key));
+
+    ApiHandler.assetTransactionRefreshes.set(key, refresh);
+    return refresh;
   }
 
   static async getAssetTransactions({
@@ -2295,8 +2239,8 @@ export class ApiHandler {
   }: {
     assetId: string;
     schema: RealmSchema;
-    isCollection: boolean;
-    collectionId: string;
+    isCollection?: boolean;
+    collectionId?: string;
   }) {
     try {
       const response = await RGBServices.getRgbAssetTransactions(
@@ -2332,9 +2276,15 @@ export class ApiHandler {
         const balances = await ApiHandler.api.assetbalance({
           asset_id: assetId,
         });
-        if (balances && balances.future) {
+        if (balances?.future != null) {
           dbManager.updateObjectByPrimaryId(schema, 'assetId', assetId, {
-            balance: snakeCaseToCamelCaseCase(balances),
+            balance: {
+              future: String(balances.future),
+              settled: balances.settled?.toString(),
+              spendable: balances.spendable?.toString(),
+              offchainInbound: balances.offchain_inbound?.toString(),
+              offchainOutbound: balances.offchain_outbound?.toString(),
+            },
           });
         }
       }

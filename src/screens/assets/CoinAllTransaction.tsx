@@ -20,6 +20,7 @@ import { NavigationRoutes } from 'src/navigation/NavigationRoutes';
 import useAssetById from 'src/hooks/useAssetById';
 import { RealmSchema } from 'src/storage/enum';
 import { filterGasFreeTransfers } from 'src/utils/gasFreeTransactions';
+import Toast from 'src/components/Toast';
 
 function CoinAllTransaction() {
   const theme: AppTheme = useTheme();
@@ -30,7 +31,10 @@ function CoinAllTransaction() {
   const { wallet: walletTranslations } = translations;
   const { assetId, schema, hidePrecision=false, name } = useRoute().params as { assetId: string, schema: RealmSchema, hidePrecision:boolean, name: string };
   const asset = useAssetById(schema, assetId);
-  const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
+  const { mutate, isLoading } = useMutation(ApiHandler.refreshAssetTransactions, {
+    onError: () => Toast(walletTranslations.failRefreshWallet, true),
+  });
+  const refreshTransactions = () => mutate({ assetId, schema });
 
   const filteredTransactions = React.useMemo(() => {
     return asset?.transactions ? filterGasFreeTransfers(asset.transactions).reverse() : [];
@@ -46,12 +50,12 @@ function CoinAllTransaction() {
           Platform.OS === 'ios' ? (
             <RefreshControlView
               refreshing={isLoading}
-              onRefresh={() => mutate({ assetId, schema })}
+              onRefresh={refreshTransactions}
             />
           ) : (
             <RefreshControl
               refreshing={isLoading}
-              onRefresh={() => mutate({ assetId, schema })}
+              onRefresh={refreshTransactions}
               colors={[theme.colors.accent1]}
               progressBackgroundColor={theme.colors.inputBackground}
             />
@@ -74,7 +78,7 @@ function CoinAllTransaction() {
             }}
           />
         )}
-        keyExtractor={item => item.txid}
+        keyExtractor={(item, index) => item.idx?.toString() ?? `index-${index}`}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <EmptyStateView

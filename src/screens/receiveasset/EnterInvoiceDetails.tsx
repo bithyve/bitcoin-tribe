@@ -27,7 +27,6 @@ import {
   Coin,
   Collectible,
   InvoiceMode,
-  RgbUnspent,
   RGBWallet,
   WalletOnlineStatus,
 } from 'src/models/interfaces/RGBWallet';
@@ -35,6 +34,10 @@ import SelectYourAsset from './SelectYourAsset';
 import RGBAssetList from './RGBAssetList';
 import { useMutation } from 'react-query';
 import { ApiHandler } from 'src/services/handler/apiHandler';
+import {
+  isRgbInvoiceAmountInput,
+  parseRgbInvoiceAmount,
+} from 'src/services/rgb/rgbInvoiceAmount';
 import Toast from 'src/components/Toast';
 import InvoiceExpirySlider from './components/InvoiceExpirySlider';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
@@ -46,6 +49,7 @@ import useWallets from 'src/hooks/useWallets';
 import { Wallet } from 'src/services/wallets/interfaces/wallet';
 import { events, logCustomEvent } from 'src/services/analytics';
 import config, { APP_STAGE } from 'src/utils/config';
+import { hasEligibleInvoiceUtxo } from './hasEligibleInvoiceUtxo';
 
 const getStyles = (theme: AppTheme, inputHeight, appType) =>
   StyleSheet.create({
@@ -156,9 +160,9 @@ const EnterInvoiceDetails = () => {
   const [amount, setAmount] = useState('');
   const [inputHeight, setInputHeight] = useState(50);
   const [invoiceExpiry, setInvoiceExpiry] = useMMKVNumber(Keys.INVOICE_EXPIRY);
-  const [selectedAsset, setSelectedAsset] = useState<Asset | null>(
-    chosenAsset || null,
-  );
+  const [selectedAsset, setSelectedAsset] = useState<
+    (Asset & { asset?: Asset }) | null
+  >(chosenAsset || null);
   const [assetsDropdown, setAssetsDropdown] = useState(false);
   const [selectedType, setSelectedType] = useState(
     app.appType !== AppType.ON_CHAIN && assetId !== ''
@@ -186,15 +190,7 @@ const EnterInvoiceDetails = () => {
     RealmSchema.RgbWallet,
   );
 
-  const unspent: RgbUnspent[] = rgbWallet.utxos.map(utxoStr =>
-    JSON.parse(utxoStr),
-  );
-  const colorable = unspent.filter(
-    utxo =>
-      utxo.utxo.colorable === true &&
-      utxo.rgbAllocations?.length === 0 &&
-      utxo.pendingBlinded === 0,
-  );
+  const hasInvoiceUtxo = hasEligibleInvoiceUtxo(rgbWallet?.utxos);
   const [useWatchTower, setUseWatchTower] = useState(false);
 
   const styles = getStyles(theme, inputHeight, app.appType);
@@ -231,49 +227,29 @@ const EnterInvoiceDetails = () => {
     }
     return (
       wallet?.specs.balances.confirmed + wallet?.specs.balances.unconfirmed >
-        0 || colorable.length > 0
+      0 || hasInvoiceUtxo
     );
   }, [
-    colorable.length,
+    hasInvoiceUtxo,
     wallet?.specs.balances.confirmed,
     wallet?.specs.balances.unconfirmed,
     rgbWallet?.nodeBtcBalance?.vanilla?.spendable,
   ]);
 
-  const precision = selectedAsset?.precision ?? 0;
-
-  const normalizeAmountForParse = (raw: string) =>
-    raw.replace(/\s/g, '').replace(/,/g, '.');
-
-  const isAmountEntryValid = useMemo(() => {
-    if (amount === '') {
-      return true;
-    }
-    if (precision === 0) {
-      if (!/^[1-9]\d*$/.test(amount)) {
-        return false;
-      }
-    } else {
-      const fractional = new RegExp(
-        `^(0|[1-9]\\d*)([.,]\\d{0,${precision}})?$`,
-      );
-      if (!fractional.test(amount)) {
-        return false;
-      }
-    }
-    const n = Number(normalizeAmountForParse(amount));
-    return !Number.isNaN(n) && n > 0;
-  }, [amount, precision]);
+  const precision =
+    selectedAsset?.precision ?? selectedAsset?.asset?.precision ?? 0;
+  const atomicAmount = parseRgbInvoiceAmount(amount, precision);
+  const isAmountEntryValid =
+    amount === '' || (atomicAmount !== null && atomicAmount > 0);
 
   function validateAndNavigateToReceiveAsset() {
     if (!canProceed && invoiceType === InvoiceMode.Blinded) {
       setVisible(true);
       return;
     }
-    if (amount !== '' && !isAmountEntryValid) {
-      const n = Number(normalizeAmountForParse(amount));
+    if (!isAmountEntryValid) {
       Toast(
-        !Number.isNaN(n) && n <= 0
+        atomicAmount === 0
           ? sendScreen.validationZeroNotAllowed
           : sendScreen.invoiceFormatErrMsg,
         true,
@@ -281,17 +257,10 @@ const EnterInvoiceDetails = () => {
       return;
     }
     logCustomEvent(events.CREATED_INVOICE);
-    const normalized =
-      amount !== '' ? normalizeAmountForParse(amount) : '';
     navigation.replace(NavigationRoutes.RECEIVEASSET, {
       refresh: true,
       assetId: assetId ?? '',
-      amount:
-        normalized !== ''
-          ? precision === 0
-            ? normalized
-            : Number(normalized) * 10 ** precision
-          : '',
+      amount: atomicAmount ?? '',
       selectedType,
       invoiceExpiry,
       invoiceType,
@@ -300,19 +269,7 @@ const EnterInvoiceDetails = () => {
   }
 
   const handleAmountInputChange = (text: string) => {
-    if (text === '') {
-      setAmount('');
-      return;
-    }
-    let regex: RegExp;
-    if (precision === 0) {
-      regex = /^[1-9]\d*$/;
-    } else {
-      regex = new RegExp(
-        `^(0|[1-9]\\d*)([.,]\\d{0,${precision}})?$`,
-      );
-    }
-    if (regex.test(text)) {
+    if (isRgbInvoiceAmountInput(text, precision)) {
       setAmount(text);
     }
   };
@@ -432,7 +389,7 @@ const EnterInvoiceDetails = () => {
           )}
         </View>
         <View style={styles.footerWrapper}>
-          {colorable.length === 0 && invoiceType === InvoiceMode.Blinded ? (
+          {!hasInvoiceUtxo && invoiceType === InvoiceMode.Blinded ? (
             <View style={styles.reservedSatsWrapper}>
               <View style={styles.checkIconWrapper}>
                 {isThemeDark ? <CheckIcon /> : <CheckIconLight />}

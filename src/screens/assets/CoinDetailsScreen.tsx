@@ -1,5 +1,12 @@
 import { Animated, StyleSheet, View } from 'react-native';
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import ScreenContainer from 'src/components/ScreenContainer';
 import {
   useFocusEffect,
@@ -53,7 +60,7 @@ const CoinDetailsScreen = () => {
 
   const { assetId, askReview, askVerify, isAddedToRegistry } = useRoute().params;
   const { translations } = useContext(LocalizationContext);
-  const { node } = translations;
+  const { node, wallet: walletTranslations } = translations;
 
   const {
     appType,
@@ -69,12 +76,17 @@ const CoinDetailsScreen = () => {
   const wallet: Wallet = useWallets({}).wallets[0];
   const coin = useObject<Coin>(RealmSchema.Coin, assetId);
   const listPaymentshMutation = useMutation(ApiHandler.listPayments);
-  const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
-  const refreshRgbWallet = useMutation(ApiHandler.refreshRgbWallet);
+  const [refreshing, setRefreshing] = useState(false);
+  const { mutate: refreshAssetTransactions, isLoading } = useMutation(
+    ApiHandler.refreshAssetTransactions,
+    {
+      onError: () => Toast(walletTranslations.failRefreshWallet, true),
+      onSettled: () => setRefreshing(false),
+    },
+  );
   const { mutate: getChannelMutate, data: channelsData } = useMutation(
     ApiHandler.getChannels,
   );
-  const [refreshing, setRefreshing] = useState(false);
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [visiblePostOnTwitter, setVisiblePostOnTwitter] = useState(false);
@@ -144,23 +156,25 @@ const CoinDetailsScreen = () => {
     }, [coin?.issuer?.verified, hasCompleteVerification]),
   );
 
-  useEffect(() => {
-    const selectedAssetName = coin?.name;
-    const unsubscribe = navigation.addListener('focus', () => {
-      if (selectedAssetName !== 'Tribe tUSDt') {
-        refreshRgbWallet.mutate();
-        mutate({ assetId, schema: RealmSchema.Coin });
+  const { mutate: listPayments } = listPaymentshMutation;
+  useFocusEffect(
+    useCallback(() => {
+      if (coin?.name !== 'Tribe tUSDt') {
+        refreshAssetTransactions({ assetId, schema: RealmSchema.Coin });
       }
-      if (
-        appType === AppType.NODE_CONNECT ||
-        appType === AppType.SUPPORTED_RLN
-      ) {
-        listPaymentshMutation.mutate();
+      if (isNodeConnectLayout) {
+        listPayments();
         getChannelMutate();
       }
-    });
-    return unsubscribe;
-  }, [navigation, assetId]);
+    }, [
+      assetId,
+      coin?.name,
+      getChannelMutate,
+      isNodeConnectLayout,
+      listPayments,
+      refreshAssetTransactions,
+    ]),
+  );
 
   const isEligibleForCampaign = useMemo(() => {
     if(coin?.campaign.exclusive === 'true') {
@@ -367,9 +381,7 @@ const CoinDetailsScreen = () => {
         isLoading={isLoading}
         refresh={() => {
           setRefreshing(true);
-          refreshRgbWallet.mutate();
-          mutate({ assetId, schema: RealmSchema.Coin });
-          setTimeout(() => setRefreshing(false), 2000);
+          refreshAssetTransactions({ assetId, schema: RealmSchema.Coin });
         }}
         refreshingStatus={refreshing}
         navigation={navigation}

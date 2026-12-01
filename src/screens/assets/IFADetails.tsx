@@ -1,4 +1,4 @@
-import { Animated, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import ScreenContainer from 'src/components/ScreenContainer';
 import {
@@ -12,6 +12,7 @@ import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import {
   InflatableFungibleAsset,
   IssuerVerificationMethod,
+  Transfer,
   WalletOnlineStatus,
 } from 'src/models/interfaces/RGBWallet';
 import { RealmSchema } from 'src/storage/enum';
@@ -48,11 +49,10 @@ import AnimatedDots from 'src/components/AnimatedDots';
 const CoinDetailsScreen = () => {
   const navigation = useNavigation();
   const hasShownPostModal = useRef(false);
-  const scrollY = useRef(new Animated.Value(0)).current;
 
   const { assetId, askReview, askVerify, isAddedToRegistry } = useRoute().params;
   const { translations } = useContext(LocalizationContext);
-  const { node } = translations;
+  const { node, wallet: walletTranslations } = translations;
 
   const {
     appType,
@@ -67,13 +67,20 @@ const CoinDetailsScreen = () => {
   } = useContext(AppContext);
   const wallet: Wallet = useWallets({}).wallets[0];
   const coin = useObject<InflatableFungibleAsset>(RealmSchema.IFA, assetId);
-  const listPaymentshMutation = useMutation(ApiHandler.listPayments);
-  const { mutate, isLoading } = useMutation(ApiHandler.getAssetTransactions);
-  const refreshRgbWallet = useMutation(ApiHandler.refreshRgbWallet);
+  const { mutate: listPayments, data: paymentsData } = useMutation(
+    ApiHandler.listPayments,
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const { mutate: refreshAssetTransactions, isLoading } = useMutation(
+    ApiHandler.refreshAssetTransactions,
+    {
+      onError: () => Toast(walletTranslations.failRefreshWallet, true),
+      onSettled: () => setRefreshing(false),
+    },
+  );
   const { mutate: getChannelMutate, data: channelsData } = useMutation(
     ApiHandler.getChannels,
   );
-  const [refreshing, setRefreshing] = useState(false);
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [visiblePostOnTwitter, setVisiblePostOnTwitter] = useState(false);
@@ -140,23 +147,27 @@ const CoinDetailsScreen = () => {
     }, [coin?.issuer?.verified, hasCompleteVerification]),
   );
 
-  useEffect(() => {
-    const selectedAssetName = coin?.name;
-    const unsubscribe = navigation.addListener('focus', () => {
-      if (selectedAssetName !== 'Tribe tUSDt') {
-        refreshRgbWallet.mutate();
-        mutate({ assetId, schema: RealmSchema.IFA });
+  useFocusEffect(
+    React.useCallback(() => {
+      if (coin?.name !== 'Tribe tUSDt') {
+        refreshAssetTransactions({ assetId, schema: RealmSchema.IFA });
       }
       if (
         appType === AppType.NODE_CONNECT ||
         appType === AppType.SUPPORTED_RLN
       ) {
-        listPaymentshMutation.mutate();
+        listPayments();
         getChannelMutate();
       }
-    });
-    return unsubscribe;
-  }, [navigation, assetId]);
+    }, [
+      appType,
+      assetId,
+      coin?.name,
+      getChannelMutate,
+      listPayments,
+      refreshAssetTransactions,
+    ]),
+  );
 
   const isEligibleForCampaign = useMemo(() => {
     if(coin?.campaign.exclusive === 'true') {
@@ -190,22 +201,22 @@ const CoinDetailsScreen = () => {
       .reduce((sum, channel) => sum + (channel.asset_local_amount || 0), 0);
   }, [channelsData, assetId]);
 
-  const filteredPayments = (listPaymentshMutation.data?.payments || []).filter(
+  const filteredPayments = (paymentsData?.payments || []).filter(
     payment => payment.asset_id === assetId,
   );
 
   const transactionsData = useMemo(() => {
-    appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN
-      ? Object.values({
+    return appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN
+      ? (Object.values({
           ...filteredPayments,
           ...coin?.transactions,
-        }).sort((a, b) => {
+        }) as Transfer[]).sort((a, b) => {
           const dateA = new Date(a.createdAt).getTime() || 0;
           const dateB = new Date(b.createdAt).getTime() || 0;
-            return dateA - dateB;
-          })
-        : coin?.transactions.slice(-4);
-  }, [filteredPayments, coin?.transactions]);
+          return dateA - dateB;
+        })
+      : (coin?.transactions ?? []).slice(-4);
+  }, [appType, filteredPayments, coin?.transactions]);
 
   const rawHtml = isThemeDark
     ? coin?.disclaimer?.contentDark
@@ -352,17 +363,12 @@ const CoinDetailsScreen = () => {
         isLoading={isLoading}
         refresh={() => {
           setRefreshing(true);
-          refreshRgbWallet.mutate();
-          mutate({ assetId, schema: RealmSchema.IFA });
-          setTimeout(() => setRefreshing(false), 2000);
+          refreshAssetTransactions({ assetId, schema: RealmSchema.IFA });
         }}
         refreshingStatus={refreshing}
-        navigation={navigation}
-        wallet={wallet}
         coin={coin?.name || ''}
         assetId={assetId}
         precision={coin?.precision || 0}
-        scrollY={scrollY}
         schema={RealmSchema.IFA}
       />
 
