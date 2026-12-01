@@ -378,6 +378,14 @@ export default class RGBServices {
     }
   };
 
+  static findOnChainAssetSend = async (assetId: string, recipientId: string) => {
+    const transfers = await RGBServices.RGBWallet.listTransfers(assetId);
+    const matches = transfers.filter(transfer =>
+      transfer.kind === 'SEND' && transfer.recipientId === recipientId,
+    );
+    return matches.find(transfer => transfer.status !== 'FAILED') ?? matches[0];
+  };
+
   static getRgbAssetTransactions = async (
     assetId: string,
     appType: AppType,

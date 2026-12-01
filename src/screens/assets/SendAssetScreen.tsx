@@ -79,7 +79,7 @@ import PaymentMethodButton, { PaymentMethodType } from '../send/components/Payme
 import { saveGasFreeTransaction } from 'src/utils/gasFreeTransactions';
 import { TribeApp } from 'src/models/interfaces/TribeApp';
 import AppType from 'src/models/enums/AppType';
-import { sendAssetWithUtxoRetry } from './sendAssetWithUtxoRetry';
+import { sendAssetWithUtxoRetry, sendOnChainAssetOnce } from './sendAssetWithUtxoRetry';
 
 const gasFreeFeeCalculator = createFeeCalculator();
 
@@ -472,13 +472,21 @@ const SendAssetScreen = () => {
         }
         return screenIsActive();
       };
-      const response = await sendAssetWithUtxoRetry<AssetSendResult>(
-        () => {
-          submitting = true;
-          return ApiHandler.sendAsset(request);
-        },
-        app.appType === AppType.ON_CHAIN ? prepareRetry : undefined,
-      );
+      const submit = () => {
+        submitting = true;
+        return ApiHandler.sendAsset(request);
+      };
+      const response: AssetSendResult = app.appType === AppType.ON_CHAIN
+        ? await sendAssetWithUtxoRetry(
+            () => sendOnChainAssetOnce(
+              [app.publicId, config.NETWORK_TYPE, decodedInvoice.recipientId],
+              assetId,
+              issuedAssetId => ApiHandler.findOnChainAssetSend(issuedAssetId, decodedInvoice.recipientId),
+              submit,
+            ),
+            prepareRetry,
+          )
+        : await submit();
       if (!response?.txid) {
         if (response?.error === 'details=Error from bdk: UTXO not found in the internal database') {
           throw new Error('Unable to sync your UTXOs. Refresh your wallet from the Home screen.');

@@ -2349,6 +2349,10 @@ export class ApiHandler {
     }
   }
 
+  static findOnChainAssetSend(assetId: string, recipientId: string) {
+    return RGBServices.findOnChainAssetSend(assetId, recipientId);
+  }
+
   static async sendAsset({
     assetId,
     blindedUTXO,

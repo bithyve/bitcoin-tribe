@@ -9,6 +9,7 @@ import AppType from 'src/models/enums/AppType';
 import SendAssetScreen from 'src/screens/assets/SendAssetScreen';
 import { ApiHandler } from 'src/services/handler/apiHandler';
 import { TxPriority } from 'src/services/wallets/enums';
+import { Storage } from 'src/storage';
 import { RealmSchema } from 'src/storage/enum';
 import config from 'src/utils/config';
 
@@ -81,12 +82,16 @@ jest.mock('src/services/handler/apiHandler', () => ({
     createUtxos: jest.fn(),
     confirmGasFreeTransfer: jest.fn(),
     decodeInvoice: jest.fn(),
+    findOnChainAssetSend: jest.fn(),
     isGasFreeAvailable: jest.fn(),
     requestGasFreeQuote: jest.fn(),
     sendAsset: jest.fn(),
   },
 }));
-jest.mock('src/storage', () => ({ Keys: {} }));
+jest.mock('src/storage', () => ({
+  Keys: { RGB_SEND_ATTEMPTS: 'RGB_SEND_ATTEMPTS' },
+  Storage: { get: jest.fn(), set: jest.fn() },
+}));
 jest.mock('src/storage/realm/dbManager', () => ({}));
 jest.mock('src/utils/config', () => ({
   __esModule: true,
@@ -125,6 +130,9 @@ const setWallet = (selectedAsset = asset, appType = AppType.ON_CHAIN) => {
 };
 
 beforeEach(() => {
+  const storage = new Map();
+  Storage.get.mockImplementation(key => storage.get(key));
+  Storage.set.mockImplementation((key, value) => storage.set(key, value));
   AppState.currentState = 'active';
   useRoute.mockReturnValue(route);
   setWallet();
@@ -182,6 +190,77 @@ it('leaves uncertain submission outcomes for history reconciliation', async () =
   expect(ApiHandler.sendAsset).toHaveBeenCalledTimes(1);
   expect(ApiHandler.createUtxos).not.toHaveBeenCalled();
   expect(Toast).toHaveBeenCalledWith(expect.stringContaining('Check your transfer history'), true);
+});
+
+it.each(['InsufficientBitcoins', 'InsufficientAssignments', 'InvalidFeeRate'])(
+  'allows a retry after the native wallet rejects %s before submission', async code => {
+    ApiHandler.sendAsset
+      .mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+      .mockResolvedValueOnce({ txid: 'fixture-tx' });
+    const { onPress } = await openConfirmation();
+    await act(async () => onPress());
+    await act(async () => onPress());
+    expect(ApiHandler.sendAsset).toHaveBeenCalledTimes(2);
+    expect(ApiHandler.findOnChainAssetSend).not.toHaveBeenCalled();
+    expect(ApiHandler.createUtxos).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['blinded', 'fixture-blinded-recipient', 0],
+  ['witness', 'fixture:wvout:recipient', 330],
+])('reconciles a %s send after the native reply is lost', async (_, recipientId, witnessSats) => {
+  ApiHandler.decodeInvoice.mockResolvedValue({ ...decodedInvoice, recipientId });
+  const ledger = [];
+  let spendable = 100;
+  ApiHandler.sendAsset.mockImplementation(request => {
+    ledger.push({
+      recipientId: request.blindedUTXO,
+      txid: 'fixture-tx',
+      batchTransferIdx: 101,
+      status: 'WAITING_CONFIRMATIONS',
+    });
+    spendable -= request.amount;
+    return new Promise(() => {});
+  });
+  ApiHandler.findOnChainAssetSend.mockImplementation(async (_assetId, recipient) =>
+    ledger.find(transfer => transfer.recipientId === recipient),
+  );
+
+  const first = await openConfirmation();
+  await act(async () => { first.onPress(); });
+  expect(ApiHandler.sendAsset).toHaveBeenCalledWith(expect.objectContaining({
+    blindedUTXO: recipientId,
+    witnessSats,
+    amount: 29,
+    feeRate: 12,
+  }));
+  await act(async () => screen.unmount());
+  screen = undefined;
+
+  const restarted = await openConfirmation();
+  await act(async () => restarted.onPress());
+  expect(ApiHandler.findOnChainAssetSend).toHaveBeenCalledWith(asset.assetId, recipientId);
+  expect(Toast).toHaveBeenCalledWith('A transfer for this invoice is already in your transfer history.', true);
+  expect(ApiHandler.sendAsset).toHaveBeenCalledTimes(1);
+  expect(ApiHandler.createUtxos).not.toHaveBeenCalled();
+  expect(ledger).toEqual([{
+    recipientId,
+    txid: 'fixture-tx',
+    batchTransferIdx: 101,
+    status: 'WAITING_CONFIRMATIONS',
+  }]);
+  expect(spendable).toBe(71);
+});
+
+it('blocks another send for an unresolved invoice even if its transfer history is unavailable', async () => {
+  ApiHandler.sendAsset.mockRejectedValue(new Error('Connection lost'));
+  ApiHandler.findOnChainAssetSend.mockRejectedValue(new Error('Wallet unavailable'));
+  const { onPress } = await openConfirmation();
+  await act(async () => onPress());
+  await act(async () => onPress());
+  expect(ApiHandler.sendAsset).toHaveBeenCalledTimes(1);
+  expect(Toast).toHaveBeenCalledWith(expect.stringContaining('previous attempt for this invoice is unresolved'), true);
 });
 
 it('does not retry an unstructured service response about insufficient sats', async () => {
