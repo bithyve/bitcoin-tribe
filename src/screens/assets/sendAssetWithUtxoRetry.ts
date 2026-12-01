@@ -4,12 +4,13 @@ import { Keys, Storage } from 'src/storage';
 
 type SendAttempt = { assetId: string };
 
-// These native errors come from fee validation or input selection.
+// These native errors come from preflight validation or input selection.
 const preSubmissionErrors = new Set<string>([
   RgbLibErrors.InsufficientAllocationSlots,
   'InsufficientAssignments',
   'InsufficientBitcoins',
   'InvalidFeeRate',
+  'InvalidTransportEndpoints',
 ]);
 
 function readSendAttempts(): Record<string, SendAttempt> {

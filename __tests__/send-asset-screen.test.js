@@ -192,7 +192,12 @@ it('leaves uncertain submission outcomes for history reconciliation', async () =
   expect(Toast).toHaveBeenCalledWith(expect.stringContaining('Check your transfer history'), true);
 });
 
-it.each(['InsufficientBitcoins', 'InsufficientAssignments', 'InvalidFeeRate'])(
+it.each([
+  'InsufficientBitcoins',
+  'InsufficientAssignments',
+  'InvalidFeeRate',
+  'InvalidTransportEndpoints',
+])(
   'allows a retry after the native wallet rejects %s before submission', async code => {
     ApiHandler.sendAsset
       .mockRejectedValueOnce(Object.assign(new Error(code), { code }))
