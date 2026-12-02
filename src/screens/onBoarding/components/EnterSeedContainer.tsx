@@ -5,14 +5,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { FlatList, Keyboard, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { TextInput, useTheme } from 'react-native-paper';
 import * as bip39 from 'bip39';
 import { TextInput as RNTextInput } from 'react-native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import { useMutation } from 'react-query';
 import { useNavigation } from '@react-navigation/native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
+import { KeyboardAwareFlatList } from 'react-native-keyboard-aware-scroll-view';
 
 import { hp, windowHeight, wp } from 'src/constants/responsive';
 import { LocalizationContext } from 'src/contexts/LocalizationContext';
@@ -50,7 +50,6 @@ function EnterSeedContainer() {
   const theme: AppTheme = useTheme();
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const styles = React.useMemo(() => getStyles(theme), [theme]);
-  const ref = useRef<FlatList>(null);
   const { setKey } = useContext(AppContext);
   const inputRef = useRef<RNTextInput[]>([]);
   const [seedData, setSeedData] = useState<seedWordItem[]>();
@@ -271,24 +270,21 @@ function EnterSeedContainer() {
           />
         </ResponsePopupContainer>
       </View>
-      <KeyboardAwareScrollView
+      <KeyboardAwareFlatList
         style={{ flex: 1 }}
         enableOnAndroid={true}
         extraScrollHeight={windowHeight > 670 ? 200 : 150}
-        keyboardOpeningTime={0}>
-        <FlatList
-          keyboardShouldPersistTaps="handled"
-          ref={ref}
-          keyExtractor={item => item.id}
-          data={seedData}
-          extraData={seedData}
-          showsVerticalScrollIndicator={false}
-          numColumns={2}
-          contentContainerStyle={styles.contentWrapper}
-          pagingEnabled
-          renderItem={({ item, index }) => seedItem(item, index)}
-        />
-      </KeyboardAwareScrollView>
+        keyboardOpeningTime={0}
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={item => item.id}
+        data={seedData}
+        extraData={seedData}
+        showsVerticalScrollIndicator={false}
+        numColumns={2}
+        contentContainerStyle={styles.contentWrapper}
+        pagingEnabled
+        renderItem={({ item, index }) => seedItem(item, index)}
+      />
       {suggestedWords?.length > 0 ? (
         <ScrollView
           style={[
