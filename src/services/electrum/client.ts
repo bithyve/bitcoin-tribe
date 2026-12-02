@@ -45,7 +45,7 @@ export let ELECTRUM_CLIENT: {
   currentPeerIndex: number;
   connectionAttempt: number;
   activePeer: NodeDetail;
-} = ELECTRUM_CLIENT_DEFAULTS;
+} = { ...ELECTRUM_CLIENT_DEFAULTS };
 
 export const ELECTRUM_NOT_CONNECTED_ERR =
   'Network Error: The current electrum server is not reachable, please try again';
@@ -57,15 +57,21 @@ export default class ElectrumClient {
   public static connectOverTor = false;
 
   public static async connect() {
+    const connection = ELECTRUM_CLIENT;
+    const peer = connection.activePeer;
     let timeoutId = null;
+    let client;
+    const isCurrentConnection = () =>
+      ELECTRUM_CLIENT === connection &&
+      (!client || connection.electrumClient === client);
 
     try {
-      if (!ELECTRUM_CLIENT.activePeer) {
+      if (!peer) {
         console.log(
           'Unable to connect to any electrum server. Please switch network and try again!',
         );
         return {
-          connected: ELECTRUM_CLIENT.isClientConnected,
+          connected: connection.isClientConnected,
           error:
             'Unable to connect to any electrum server. Please switch network and try again!',
         };
@@ -73,34 +79,22 @@ export default class ElectrumClient {
 
       ElectrumClient.connectOverTor = false;
 
-      ELECTRUM_CLIENT.electrumClient = new ElectrumCli(
+      client = new ElectrumCli(
         ElectrumClient.connectOverTor ? torrific : global.net,
         global.tls,
-        ELECTRUM_CLIENT.activePeer.port,
-        ELECTRUM_CLIENT.activePeer.host,
-        ELECTRUM_CLIENT.activePeer.useSSL ? 'tls' : 'tcp',
-      ); // tcp or tls
+        peer.port,
+        peer.host,
+        peer.useSSL ? 'tls' : 'tcp',
+      );
+      connection.electrumClient = client;
 
-      ELECTRUM_CLIENT.electrumClient.onError = error => {
-        if (ELECTRUM_CLIENT.isClientConnected) {
-          console.log(
-            'Electrum mainClient.onError():',
-            error?.message || error,
-          );
-
-          if (ELECTRUM_CLIENT.electrumClient?.close) {
-            ELECTRUM_CLIENT.electrumClient.close();
-          }
-
-          ELECTRUM_CLIENT.isClientConnected = false;
-          ELECTRUM_CLIENT.activePeer.isConnected = false;
-          console.log('Error: Close the connection');
-
-          // setTimeout(
-          //   ElectrumClient.connect,
-          //   ELECTRUM_CLIENT.activePeer?.host?.endsWith('.onion') ? 4000 : 500
-          // );
-        }
+      client.onError = error => {
+        if (!isCurrentConnection() || !connection.isClientConnected) return;
+        console.log('Electrum mainClient.onError():', error?.message || error);
+        connection.isClientConnected = false;
+        peer.isConnected = false;
+        client.close?.();
+        console.log('Error: Close the connection');
       };
 
       console.log('Initiate electrum server...');
@@ -109,11 +103,14 @@ export default class ElectrumClient {
         new Promise(resolve => {
           timeoutId = setTimeout(() => resolve('timeout'), 4000);
         }),
-        ELECTRUM_CLIENT.electrumClient.initElectrum({
+        client.initElectrum({
           client: 'btc-k',
           version: '1.4',
-        }), // should resolve within 4 seconds(prior to timeout)
+        }),
       ]);
+      if (!isCurrentConnection()) {
+        return { connected: false, error: ELECTRUM_NOT_CONNECTED_ERR };
+      }
       if (ver === 'timeout') {
         throw new Error('Connection time-out');
       }
@@ -121,40 +118,35 @@ export default class ElectrumClient {
       if (ver && ver[0]) {
         console.log('Connection to electrum server is established', {
           ver,
-          node: ELECTRUM_CLIENT.activePeer.host,
+          node: peer.host,
         });
 
-        ELECTRUM_CLIENT.isClientConnected = true;
-        ELECTRUM_CLIENT.activePeer.isConnected = true;
+        connection.isClientConnected = true;
+        peer.isConnected = true;
       }
     } catch (error) {
-      ELECTRUM_CLIENT.isClientConnected = false;
-      if (ELECTRUM_CLIENT.activePeer) {
-        ELECTRUM_CLIENT.activePeer.isConnected = false;
+      if (!isCurrentConnection()) {
+        return { connected: false, error: ELECTRUM_NOT_CONNECTED_ERR };
       }
+      connection.isClientConnected = false;
+      if (peer) peer.isConnected = false;
 
-      console.log(
-        'Bad connection:',
-        JSON.stringify(ELECTRUM_CLIENT.activePeer),
-        error,
-      );
+      console.log('Bad connection:', JSON.stringify(peer), error);
     } finally {
       if (timeoutId) {
         clearTimeout(timeoutId);
       }
     }
 
-    if (ELECTRUM_CLIENT.isClientConnected) {
-      return {
-        connected: ELECTRUM_CLIENT.isClientConnected,
-        connectedTo: ELECTRUM_CLIENT.activePeer.host,
-      };
+    if (connection.isClientConnected) {
+      return { connected: true, connectedTo: peer.host };
     }
     return ElectrumClient.reconnect();
   }
 
   public static async reconnect() {
-    ELECTRUM_CLIENT.connectionAttempt += 1;
+    const connection = ELECTRUM_CLIENT;
+    connection.connectionAttempt += 1;
 
     // close the connection before attempting again
     if (ELECTRUM_CLIENT.electrumClient?.close) {
@@ -184,8 +176,11 @@ export default class ElectrumClient {
     }
     console.log(`Reconnection attempt #${ELECTRUM_CLIENT.connectionAttempt}`);
     await new Promise(resolve => {
-      setTimeout(resolve, ELECTRUM_CLIENT_CONFIG.reconnectDelay); // attempts reconnection after 1 second
+      setTimeout(resolve, ELECTRUM_CLIENT_CONFIG.reconnectDelay);
     });
+    if (ELECTRUM_CLIENT !== connection) {
+      return { connected: false, error: ELECTRUM_NOT_CONNECTED_ERR };
+    }
     return ElectrumClient.connect();
   }
 
@@ -250,10 +245,6 @@ export default class ElectrumClient {
     return peers[ELECTRUM_CLIENT.currentPeerIndex];
   }
 
-  public static resetCurrentPeerIndex() {
-    ELECTRUM_CLIENT.currentPeerIndex = -1;
-  }
-
   // if current peer to use is not provided, it will try to get the active peer from the saved list of private nodes
   // if current peer to use is provided, it will use that peer
   public static setActivePeer(
@@ -261,16 +252,9 @@ export default class ElectrumClient {
     privateNodes: NodeDetail[],
     currentPeerToUse?: NodeDetail,
   ) {
-    // close previous connection
-    if (
-      ELECTRUM_CLIENT.isClientConnected &&
-      ELECTRUM_CLIENT.electrumClient?.close
-    ) {
-      ELECTRUM_CLIENT.electrumClient.close();
-    }
-
-    // set defaults
-    ELECTRUM_CLIENT = ELECTRUM_CLIENT_DEFAULTS;
+    const previousClient = ELECTRUM_CLIENT.electrumClient;
+    ELECTRUM_CLIENT = { ...ELECTRUM_CLIENT_DEFAULTS };
+    previousClient?.close?.();
     if (config.NETWORK_TYPE === NetworkType.TESTNET) {
       ELECTRUM_CLIENT_CONFIG.predefinedTestnetPeers =
         shufflePeers(defaultNodes);

@@ -107,6 +107,7 @@ export class ApiHandler {
   private static appType: AppType;
   private static api: RLNNodeApiServices;
   private static authToken: string;
+  private static electrumConnection: ReturnType<typeof ElectrumClient.connect>;
   private static readonly assetTransactionRefreshes = new Map<string, Promise<{}[]>>();
   constructor(app: RGBWallet, appType: AppType, authToken: string) {
     if (!ApiHandler.app) {
@@ -800,6 +801,8 @@ export class ApiHandler {
   }
 
   static async connectToNode() {
+    if (ApiHandler.electrumConnection) return ApiHandler.electrumConnection;
+
     const defaultNodes =
       config.NETWORK_TYPE === NetworkType.TESTNET
         ? predefinedTestnetNodes
@@ -812,17 +815,21 @@ export class ApiHandler {
       RealmSchema.NodeConnect,
     ) as any;
     ElectrumClient.setActivePeer(defaultNodes, privateNodes);
-    const { connected, connectedTo, error } = await ElectrumClient.connect();
-    if (connected) {
-      WalletOperations.calculateAverageTxFee().then(averageTxFeeByNetwork => {
-        Storage.set(
-          Keys.AVERAGE_TX_FEE_BY_NETWORK,
-          JSON.stringify(averageTxFeeByNetwork),
-        );
-      });
+    ApiHandler.electrumConnection = ElectrumClient.connect();
+    try {
+      const result = await ApiHandler.electrumConnection;
+      if (result.connected) {
+        WalletOperations.calculateAverageTxFee().then(averageTxFeeByNetwork => {
+          Storage.set(
+            Keys.AVERAGE_TX_FEE_BY_NETWORK,
+            JSON.stringify(averageTxFeeByNetwork),
+          );
+        });
+      }
+      return result;
+    } finally {
+      ApiHandler.electrumConnection = undefined;
     }
-
-    return { connected, connectedTo, error };
   }
 
   static async getTxRates() {
@@ -859,7 +866,6 @@ export class ApiHandler {
         }
       } else {
         if (!ELECTRUM_CLIENT.isClientConnected) {
-          ElectrumClient.resetCurrentPeerIndex();
           const { connected, connectedTo, error } =
             await ApiHandler.connectToNode();
           if (connected) {
@@ -939,6 +945,11 @@ export class ApiHandler {
     txPrerequisites: TransactionPrerequisite;
     txPriority: TxPriority;
   }): Promise<{ txid: string }> {
+    if (!ELECTRUM_CLIENT.isClientConnected) {
+      await ApiHandler.connectToNode();
+    }
+    ElectrumClient.checkConnection();
+
     const { txid } = await WalletOperations.transferST2(
       sender,
       txPrerequisites,
