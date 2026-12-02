@@ -19,7 +19,7 @@ export class RealmDatabase {
     key: ArrayBuffer | ArrayBufferView | Int8Array,
   ): Promise<boolean> => {
     try {
-      if (this.realm) {
+      if (this.realm && !this.realm.isClosed) {
         return true;
       } // database already initialized
       const realmConfig: Realm.Configuration = {
