@@ -269,7 +269,7 @@ function resetFixture(paidCollection) {
   return { wallet, stored };
 }
 
-async function openForm(component, kind) {
+async function openForm(component, kind, includeAttachment = true) {
   let screen;
   await act(async () => {
     screen = renderer.create(React.createElement(component));
@@ -282,12 +282,14 @@ async function openForm(component, kind) {
     fields[2].props.onChangeText('10');
     if (kind === 'collection') {
       await screen.root.findAllByType('AppTouchable')[0].props.onPress();
-      const picker = screen.root.find(
-        node =>
-          node.type?.displayName === 'Pressable' ||
-          node.type?.name === 'Pressable',
-      );
-      await picker.props.onPress();
+      if (includeAttachment) {
+        const picker = screen.root.find(
+          node =>
+            node.type?.displayName === 'Pressable' ||
+            node.type?.name === 'Pressable',
+        );
+        await picker.props.onPress();
+      }
     }
   });
   return screen;
@@ -311,6 +313,35 @@ async function pressIssue(screen, kind, paidCollection) {
     }
   }
 }
+
+it.each([
+  {
+    label: 'without an optional image',
+    includeAttachment: false,
+    attachmentPaths: [],
+  },
+  {
+    label: 'with an optional image',
+    includeAttachment: true,
+    attachmentPaths: ['/mock-crop-attachment-2.png'],
+  },
+])(
+  'passes native collection media paths $label',
+  async ({ includeAttachment, attachmentPaths }) => {
+    const { wallet } = resetFixture(true);
+    const screen = await openForm(IssueCollection, 'collection', includeAttachment);
+    await pressIssue(screen, 'collection', true);
+
+    expect(ApiHandler.payServiceFee).toHaveBeenCalledTimes(1);
+    expect(wallet.issueAssetUda).toHaveBeenCalledTimes(1);
+    expect(wallet.issueAssetUda.mock.calls[0].slice(4)).toEqual([
+      '/mock-crop-cover-1.png',
+      attachmentPaths,
+    ]);
+
+    await act(async () => screen.unmount());
+  },
+);
 
 const collectionScenario = {
   kind: 'collection',

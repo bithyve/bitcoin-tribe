@@ -217,6 +217,17 @@ function IssueCollection() {
     setLoading(true);
     let result;
     try {
+      const isNodeApp =
+        appType === AppType.NODE_CONNECT || appType === AppType.SUPPORTED_RLN;
+      const toIssuancePath = (pickedPath: string) => {
+        const filePath = pickedPath.replace(/^file:\/\//, '');
+        return Platform.select({
+          android: isNodeApp ? `file://${filePath}` : filePath,
+          ios: filePath,
+        });
+      };
+      const attachmentPath = collectionImage && toIssuancePath(collectionImage);
+
       const issue = () =>
         ApiHandler.issueNewCollection({
           name: collectionName,
@@ -224,28 +235,8 @@ function IssueCollection() {
           details: description,
           totalSupplyAmt: parseInt(totalSupplyAmt || '0'),
           isFixedSupply: isFixedSupply,
-          mediaFilePath: Platform.select({
-            android:
-              appType === AppType.NODE_CONNECT ||
-              appType === AppType.SUPPORTED_RLN
-                ? image.startsWith('file://')
-                  ? image
-                  : `file://${path}`
-                : image.replace('file://', ''),
-            ios: image.replace('file://', ''),
-          }),
-          attachmentsFilePaths: [
-            Platform.select({
-              android:
-                appType === AppType.NODE_CONNECT ||
-                appType === AppType.SUPPORTED_RLN
-                  ? collectionImage.startsWith('file://')
-                    ? collectionImage
-                    : `file://${path}`
-                  : collectionImage.replace('file://', ''),
-              ios: collectionImage.replace('file://', ''),
-            }),
-          ],
+          mediaFilePath: toIssuancePath(image),
+          attachmentsFilePaths: attachmentPath ? [attachmentPath] : [],
           prepareForIssuance: async () => {
             await payFee?.();
             if (colorable.length === 0 && !(await ApiHandler.createUtxos())) {
