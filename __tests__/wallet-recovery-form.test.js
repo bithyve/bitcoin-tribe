@@ -72,7 +72,6 @@ const RecoveryForm =
 let screen;
 
 beforeEach(() => {
-  jest.useFakeTimers();
   jest.clearAllMocks();
   act(() => {
     screen = create(React.createElement(RecoveryForm));
@@ -81,13 +80,11 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => screen.unmount());
-  jest.useRealTimers();
 });
 
 async function submit() {
   await act(async () => {
-    screen.root.findByType('RecoveryNext').props.primaryOnPress();
-    jest.runOnlyPendingTimers();
+    await screen.root.findByType('RecoveryNext').props.primaryOnPress();
   });
 }
 
