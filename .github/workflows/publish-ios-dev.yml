@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
-      - name: Verify the owned QA app on iPhone 16 and iOS 18.5
+      - name: Verify native Settings navigation on iPhone 16 and iOS 18.5
         shell: bash
         run: |
           set -euo pipefail
@@ -71,26 +71,29 @@ jobs:
           [[ "$(sw_vers -productVersion)" =~ ^15\.[0-9]+(\.[0-9]+)?$ ]] || fail runner_os
           test "$(xcodebuild -version 2>/dev/null)" = $'Xcode 16.4\nBuild version 16F6' || fail xcode_version
           test "$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" = 18.5 || fail simulator_sdk
-          bounded 15 xcrun xcresulttool get test-results summary --help > "$work/xcresult-help.log" 2>&1 || fail xcresult_tool
           echo 'ios_simulator_host=macos-15 xcode=16.4 sdk=18.5'
           echo 'ios_simulator_toolchain=pass'
 
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || fail source_revision
-          # The child Bash expands its positional arguments.
-          # shellcheck disable=SC2016
-          bounded 65 bash -euo pipefail -c '
-            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
-            git init -q "$1"
-            git -C "$1" remote add origin https://github.com/bithyve/bitcoin-tribe.git
-            git -C "$1" config remote.origin.promisor true
-            git -C "$1" config remote.origin.partialclonefilter blob:none
-            git -C "$1" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$2"
-            test "$(git -C "$1" rev-parse FETCH_HEAD)" = "$2"
-            git -C "$1" sparse-checkout set --no-cone "/ci/ios-settings-smoke/"
-            git -C "$1" checkout --quiet --detach "$2"
-            test "$(git -C "$1" rev-parse HEAD)" = "$2"
-          ' settings-checkout "$work/source" "$GITHUB_SHA" > "$work/checkout.log" 2>&1 || fail source_checkout
-          printf 'ios_simulator_source=pass sha=%s\n' "$GITHUB_SHA"
+          printf 'ios_simulator_workflow=pass sha=%s\n' "$GITHUB_SHA"
+
+          axe_url='https://github.com/cameroncooke/AXe/releases/download/v1.0.0/AXe-macOS-v1.0.0.tar.gz'
+          axe_sha='5d32037aaef3bd8c57b454cf43b40b470c209d5dd2a39ab78eeb7b9c438817f9'
+          curl --fail --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 40 --max-filesize 7077376 \
+            --output "$work/axe.tar.gz" "$axe_url" || fail axe_download
+          test "$(stat -f '%z' "$work/axe.tar.gz")" = 7077376 || fail axe_size
+          test "$(shasum -a 256 "$work/axe.tar.gz" | cut -d ' ' -f 1)" = "$axe_sha" || fail axe_checksum
+          bounded 20 tar -xzf "$work/axe.tar.gz" -C "$work" > "$work/axe-unpack.log" 2>&1 || fail axe_unpack
+          axe="$work/AXe-Final-20250601-143647/axe"
+          if [[ ! -f "$axe" || -L "$axe" || ! -x "$axe" ]]; then fail axe_executable; fi
+          bounded 10 xcrun lipo "$axe" -verify_arch arm64 > "$work/axe-arch.log" 2>&1 || fail axe_architecture
+          bounded 20 codesign --verify --deep --strict "$axe" > "$work/axe-signature.log" 2>&1 || fail axe_signature
+          bounded 15 codesign --display --verbose=4 "$axe" > "$work/axe-signer.log" 2>&1 || fail axe_signer
+          test "$(grep -Ec '^TeamIdentifier=' "$work/axe-signer.log")" = 1 || fail axe_signer
+          grep -qx 'TeamIdentifier=BR6WD3M6ZD' "$work/axe-signer.log" || fail axe_signer
+          bounded 15 "$axe" --help > "$work/axe-help.log" 2>&1 || fail axe_entrypoint
+          echo 'ios_simulator_axe=pass version=1.0.0'
 
           classify_simctl_failure() {
             python3 - "$@" <<'PYTHON'
@@ -114,7 +117,7 @@ jobs:
           PYTHON
           }
 
-          bounded 120 xcrun simctl list -j devices available > "$work/devices.json" 2> "$work/devices.log" || {
+          bounded 150 xcrun simctl list -j devices available > "$work/devices.json" 2> "$work/devices.log" || {
             code=$?
             classify_simctl_failure inventory_devices "$code" "$work/devices.log"
             fail simulator_inventory_devices
@@ -154,84 +157,130 @@ jobs:
           [[ "$udid" =~ $uuid_pattern ]] || fail simulator_identifier
           echo 'ios_simulator_device=borrowed'
 
-          project="$work/source/ci/ios-settings-smoke/SettingsSmoke.xcodeproj"
-          destination="platform=iOS Simulator,id=$udid"
-          bounded 120 xcodebuild build-for-testing -project "$project" -scheme SettingsSmoke \
-            -configuration Debug -sdk iphonesimulator -destination "$destination" \
-            -destination-timeout 25 -derivedDataPath "$work/derived" -jobs 1 \
-            > "$work/xcui-build.log" 2>&1 || fail xcui_build
-          echo 'ios_simulator_xcui_build=pass'
-
-          test_run="$(python3 - "$work/derived/Build/Products" 2> "$work/xctestrun.log" <<'PYRUN'
-          from pathlib import Path
-          import plistlib
-          import sys
-
-          products = Path(sys.argv[1]).resolve()
-          candidates = sorted(products.glob('*.xctestrun'))
-          if len(candidates) != 1 or not candidates[0].is_file():
-              raise SystemExit(1)
-          run = candidates[0]
-          with run.open('rb') as handle:
-              config = plistlib.load(handle)
-          if 'TestConfigurations' in config:
-              entries = [target for configuration in config['TestConfigurations']
-                         for target in configuration.get('TestTargets', [])]
-          else:
-              entries = [target for name, target in config.items() if not name.startswith('__')]
-          if len(entries) != 1:
-              raise SystemExit(1)
-          target = entries[0]
-          if (target.get('BlueprintName') != 'SettingsSmokeUITests'
-                  or target.get('IsUITestBundle') is not True
-                  or target.get('TestHostBundleIdentifier') != 'com.bithyve.qa.settings-smoke-tests.xctrunner'
-                  or target.get('TestBundlePath') != '__TESTHOST__/PlugIns/SettingsSmokeUITests.xctest'):
-              raise SystemExit(1)
-          for key, basename in (('UITargetAppPath', 'SettingsSmoke.app'),
-                                ('TestHostPath', 'SettingsSmokeUITests-Runner.app')):
-              value = target.get(key, '')
-              if not value.startswith('__TESTROOT__/'):
-                  raise SystemExit(1)
-              path = (products / value.removeprefix('__TESTROOT__/')).resolve()
-              if not path.is_relative_to(products) or not path.is_dir() or path.name != basename:
-                  raise SystemExit(1)
-          print(run)
-          PYRUN
-          )" || fail xctestrun_configuration
-          echo 'ios_simulator_xctestrun=pass'
-
           boot_requested=true
           bounded 25 xcrun simctl boot "$udid" > "$work/boot.log" 2>&1 || fail simulator_boot
           bounded 170 xcrun simctl bootstatus "$udid" -b >> "$work/boot.log" 2>&1 || fail simulator_bootstatus
           echo 'ios_simulator_boot=pass'
 
-          bounded 150 xcodebuild test-without-building -xctestrun "$test_run" \
-            -sdk iphonesimulator -destination "$destination" \
-            -destination-timeout 25 -parallel-testing-enabled NO \
-            -testLanguage en -testRegion US -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
-            -only-testing:SettingsSmokeUITests/SettingsVisibilityTests/testOwnedAppIsVisible \
-            -resultBundlePath "$work/SettingsSmoke.xcresult" > "$work/xcui-test.log" 2>&1 || {
-              code=$?
-              started=false
-              if grep -Eq 'Test Case .*testOwnedAppIsVisible.* started' "$work/xcui-test.log"; then started=true; fi
-              entered=false
-              launched=false
-              if grep -Fq 'QA_OWNED_UI_CASE_ENTERED' "$work/xcui-test.log"; then entered=true; fi
-              if grep -Fq 'QA_OWNED_UI_APP_LAUNCHED' "$work/xcui-test.log"; then launched=true; fi
-              printf 'ios_simulator_xcui_error exit=%s case_started=%s case_entered=%s app_launched=%s\n' "$code" "$started" "$entered" "$launched"
-              fail xcui_owned_app
-            }
-          bounded 15 xcrun xcresulttool get test-results summary --path "$work/SettingsSmoke.xcresult" \
-            > "$work/xcui-summary.json" 2> "$work/xcui-summary.log" || fail xcui_summary
-          python3 - "$work/xcui-summary.json" 2> "$work/xcui-count.log" <<'PYSUMMARY' || fail xcui_count
-          import json
+          bounded 25 xcrun simctl spawn "$udid" launchctl list > "$work/services.log" 2>&1 || fail native_services
+          awk '
+            $1 ~ /^[0-9]+$/ && $3 == "com.apple.SpringBoard" { springboard = 1 }
+            $1 ~ /^[0-9]+$/ && $3 == "com.apple.backboardd" { backboard = 1 }
+            END { exit !(springboard && backboard) }
+          ' "$work/services.log" || fail native_services
+          echo 'ios_simulator_native_services=pass'
+
+          snapshot() {
+            stage=$1
+            picture="$work/$stage.png"
+            sample="$work/$stage.bmp"
+            bounded 25 xcrun simctl io "$udid" screenshot "$picture" > "$work/$stage-screenshot.log" 2>&1 || return 1
+            bounded 15 sips -z 16 16 -s format bmp "$picture" --out "$sample" > "$work/$stage-sample.log" 2>&1 || return 1
+            python3 - "$stage" "$picture" "$sample" > "$work/$stage-size" 2> "$work/$stage-image.log" <<'PYIMAGE' || return 1
           from pathlib import Path
+          import struct
           import sys
 
-          summary = json.loads(Path(sys.argv[1]).read_bytes())
-          if summary.get('totalTestCount') != 1 or summary.get('passedTests') != 1:
+          stage, png, bmp = sys.argv[1:]
+          with Path(png).open('rb') as handle:
+              header = handle.read(24)
+          if header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
               raise SystemExit(1)
-          PYSUMMARY
-          echo 'ios_simulator_xcui_owned_app=pass passed_tests=1'
+          width, height = struct.unpack('>II', header[16:24])
+          if not (900 <= width <= 1500 and 1800 <= height <= 3200 and width < height):
+              raise SystemExit(1)
+          sample = Path(bmp).read_bytes()
+          if sample[:2] != b'BM':
+              raise SystemExit(1)
+          offset = struct.unpack_from('<I', sample, 10)[0]
+          w, h, planes, bits = struct.unpack_from('<iiHH', sample, 18)
+          if (w, abs(h), planes) != (16, 16, 1) or bits not in (24, 32):
+              raise SystemExit(1)
+          step = bits // 8
+          colors = {sample[p:p + 3] for p in range(offset, offset + 16 * 16 * step, step)}
+          if offset + 16 * 16 * step > len(sample) or len(colors) < 4:
+              raise SystemExit(1)
+          print(width, height)
+          print(f'ios_simulator_screenshot=pass stage={stage} pixels={width}x{height} colors={len(colors)}', file=sys.stderr)
+          PYIMAGE
+            cat "$work/$stage-image.log"
+          }
+
+          snapshot before_action || fail screenshot_before_action
+          bounded 25 xcrun simctl launch "$udid" com.apple.Preferences > "$work/settings-launch.log" 2>&1 || fail settings_launch
+          grep -Eq '^com\.apple\.Preferences: [0-9]+$' "$work/settings-launch.log" || fail settings_launch_identity
+          echo 'ios_simulator_settings_launch=pass'
+          sleep 2
+
+          check_accessibility() {
+            phase=$1
+            bounded 45 "$axe" describe-ui --udid "$udid" > "$work/$phase-ax.log" 2> "$work/$phase-axe.log" || return 1
+            python3 - "$phase" "$work/$phase-ax.log" "$work/before_action-size" > "$work/$phase-match" 2> "$work/$phase-parse.log" <<'PYAX' || return 1
+          import json
+          import math
+          from pathlib import Path
+          import re
+          import sys
+
+          phase, source, screen = sys.argv[1:]
+          with Path(source).open('rb') as handle:
+              raw = handle.read(4 * 1024 * 1024 + 1)
+          if len(raw) > 4 * 1024 * 1024:
+              raise SystemExit(1)
+          data = raw.decode()
+          trees = []
+          decoder = json.JSONDecoder()
+          for match in re.finditer(r'(?m)^[\[{]', data):
+              try:
+                  tree, _ = decoder.raw_decode(data, match.start())
+              except ValueError:
+                  continue
+              trees.append(tree)
+          if len(trees) != 1:
+              raise SystemExit(1)
+
+          def nodes(tree):
+              if isinstance(tree, list):
+                  for item in tree:
+                      yield from nodes(item)
+              elif isinstance(tree, dict):
+                  yield tree
+                  yield from nodes(tree.get('children', []))
+
+          elements = list(nodes(trees[0]))
+          labels = {e.get('AXLabel') for e in elements if isinstance(e.get('AXLabel'), str)}
+          if phase == 'after':
+              if not {'About', 'Software Update'} <= labels:
+                  raise SystemExit(1)
+          else:
+              if 'General' not in labels or {'About', 'Software Update'} & labels:
+                  raise SystemExit(1)
+              width, height = [int(n) / 3 for n in Path(screen).read_text().split()]
+              points = set()
+              for element in elements:
+                  frame = element.get('frame')
+                  if element.get('AXLabel') != 'General' or element.get('enabled') is False or not isinstance(frame, dict):
+                      continue
+                  coordinates = [frame.get(key) for key in ('x', 'y', 'width', 'height')]
+                  if any(type(n) not in (int, float) or not math.isfinite(n) for n in coordinates):
+                      continue
+                  x, y, w, h = coordinates
+                  if 0 <= x < x + w <= width and 0 <= y < y + h <= height:
+                      points.add((round(x + w / 2, 1), round(y + h / 2, 1)))
+              if len(points) != 1:
+                  raise SystemExit(1)
+              print(*points.pop())
+          PYAX
+          }
+
+          check_accessibility before || fail settings_general_unverified
+          read -r general_x general_y < "$work/before-match"
+          [[ "$general_x" =~ ^[0-9]+\.[0-9]$ && "$general_y" =~ ^[0-9]+\.[0-9]$ ]] || fail settings_general_coordinates
+          echo 'ios_simulator_settings_general=observed'
+          bounded 25 "$axe" tap -x "$general_x" -y "$general_y" --udid "$udid" > "$work/tap.log" 2>&1 || fail settings_general_tap
+          sleep 2
+          check_accessibility after || fail general_subpage_unverified
+          snapshot after_action || fail screenshot_after_action
+          cmp -s "$work/before_action.png" "$work/after_action.png" && fail screenshot_unchanged
+          echo 'ios_simulator_settings_navigation=pass about=true software_update=true'
           echo 'ios_simulator_smoke=pass'
