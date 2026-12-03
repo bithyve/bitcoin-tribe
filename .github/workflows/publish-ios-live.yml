@@ -1,118 +1,57 @@
-name: QA only - Read Tribe App Store Connect access
+name: QA only - Check the Tribe iOS distribution credential
 
 'on':
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  app-access:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-store-readonly-308' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
+  credential-check:
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-308' }}
+    runs-on: macos-26
+    timeout-minutes: 12
     steps:
-      - name: Check current Tribe app and build metadata
+      - name: Check out the reviewed probe
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure Ruby for locked Fastlane
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+        with:
+          ruby-version: '3.2'
+          working-directory: ci/tribe-signing
+          bundler-cache: false
+
+      - name: Set up local Match dependencies
+        shell: bash
+        working-directory: ci/tribe-signing
+        run: |
+          umask 077
+          sudo xcode-select --switch /Applications/Xcode_26.0.1.app/Contents/Developer
+          xcodebuild -version | grep -Fx 'Xcode 26.0.1'
+          BUNDLE_FROZEN=true bundle install --jobs 2 --retry 2             > "$RUNNER_TEMP/tribe-credential-bundle.log" 2>&1 ||
+            { echo "ios_signing_preflight_failed_stage=dependencies"; exit 1; }
+
+      - name: Check exact Match asset access and distribution identity
         shell: bash
         env:
-          FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash ci/tribe-signing/check-ios.sh
+
+      - name: Clear runner-local signing diagnostics
+        if: always()
+        shell: bash
         run: |
-          node <<'NODE'
-          const { createPrivateKey, sign } = require("node:crypto");
-          const HOST = "https://api.appstoreconnect.apple.com";
-          const BUNDLE_ID = "com.bithyve.tribe";
-          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-          const status = (stage, code) => console.log(`asc_${stage}_http=${code}`);
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
 
-          function get(resource, key, keyId, issuer) {
-            const now = Math.floor(Date.now() / 1000);
-            const header = { alg: "ES256", kid: keyId, typ: "JWT" };
-            const claims = {
-              iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1",
-              scope: [`GET ${resource}`],
-            };
-            const message = `${encode(header)}.${encode(claims)}`;
-            const signature = sign("sha256", Buffer.from(message), {
-              key, dsaEncoding: "ieee-p1363",
-            }).toString("base64url");
-            return fetch(HOST + resource, {
-              method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
-              headers: { Authorization: `Bearer ${message}.${signature}` },
-            });
-          }
-
-          async function check() {
-            let stage = "credential";
-            try {
-              const keyId = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
-              const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
-              const encoded = process.env.APP_STORE_CONNECT_API_KEY;
-              for (const name of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID",
-                "APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_API_KEY"]) {
-                delete process.env[name];
-              }
-              if (!keyId || !issuer || !encoded) throw new Error();
-              const pem = Buffer.from(encoded, "base64");
-              let key;
-              try {
-                key = createPrivateKey(pem);
-              } finally {
-                pem.fill(0);
-              }
-              if (key.asymmetricKeyType !== "ec" ||
-                  key.asymmetricKeyDetails.namedCurve !== "prime256v1") {
-                throw new Error();
-              }
-
-              stage = "app";
-              const appResource = `/v1/apps?filter[bundleId]=${BUNDLE_ID}&fields[apps]=bundleId&limit=2`;
-              const apps = await get(appResource, key, keyId, issuer);
-              status(stage, apps.status);
-              if (apps.status !== 200) {
-                await apps.body?.cancel();
-                return false;
-              }
-              const document = await apps.json();
-              const matches = document?.data;
-              const isArray = Array.isArray(matches);
-              console.log(`asc_app_data_array=${isArray}`);
-              const rows = isArray ? matches : [];
-              const appsCount = rows.filter((row) => row?.type === "apps").length;
-              const bundleFields = rows.filter((row) => typeof row?.attributes?.bundleId === "string").length;
-              const exactBundles = rows.filter((row) => row?.attributes?.bundleId === BUNDLE_ID).length;
-              const exactRows = rows.filter((row) => row?.type === "apps" &&
-                row.attributes?.bundleId === BUNDLE_ID && typeof row.id === "string" &&
-                /^[A-Za-z0-9_-]+$/.test(row.id));
-              console.log(`asc_app_records=${rows.length}`);
-              console.log(`asc_app_type_apps_records=${appsCount}`);
-              console.log(`asc_app_bundle_id_fields=${bundleFields}`);
-              console.log(`asc_app_exact_bundle_id_records=${exactBundles}`);
-              console.log(`asc_app_exact_match=${exactRows.length === 1}`);
-              if (exactRows.length !== 1) return false;
-
-              stage = "build_308";
-              const buildsResource = `/v1/builds?filter[app]=${exactRows[0].id}` +
-                "&filter[version]=308&filter[preReleaseVersion.version]=0.6.5" +
-                "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version&limit=2";
-              const builds = await get(buildsResource, key, keyId, issuer);
-              status(stage, builds.status);
-              if (builds.status !== 200) {
-                await builds.body?.cancel();
-                return false;
-              }
-              const { data } = await builds.json();
-              if (!Array.isArray(data) || data.some((build) =>
-                build.type !== "builds" || build.attributes?.version !== "308")) {
-                throw new Error();
-              }
-              console.log(`asc_build_308_visible=${data.length > 0}`);
-              return true;
-            } catch {
-              console.error(`asc_${stage}_diagnostic_error`);
-              return false;
-            }
-          }
-
-          check().then((passed) => { process.exitCode = passed ? 0 : 1; });
-          NODE
+          root = Path(os.environ["RUNNER_TEMP"])
+          for name in ("tribe-credential-bundle", "tribe-keychain", "tribe-match"):
+              (root / (name + ".log")).unlink(missing_ok=True)
+          PY
