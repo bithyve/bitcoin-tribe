@@ -37,7 +37,7 @@ unset MATCH_GIT_URL MATCH_PASSWORD MATCH_KEYCHAIN_PASSWORD KEYCHAIN_PASSWORD
 xcodebuild -workspace tribe.xcworkspace -scheme tribe -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/Tribe.xcarchive" \
   -derivedDataPath "$work/xcode-build" archive > "$work/ios-archive.log" 2>&1 ||
-  { echo "Production iOS archive failed"; exit 1; }
+  { python3 "$tooling/diagnose-ios.py" archive "$work/ios-archive.log"; exit 1; }
 python3 - "$work/ExportOptions.plist" <<'PY'
 from pathlib import Path
 from os import environ
@@ -57,7 +57,7 @@ Path(argv[1]).write_bytes(plistlib.dumps({
 PY
 xcodebuild -exportArchive -archivePath "$work/Tribe.xcarchive" -exportPath "$work/export" \
   -exportOptionsPlist "$work/ExportOptions.plist" > "$work/ios-export.log" 2>&1 ||
-  { echo "Production iOS local export failed"; exit 1; }
+  { python3 "$tooling/diagnose-ios.py" export "$work/ios-export.log"; exit 1; }
 shopt -s nullglob
 packages=("$work/export/"*.ipa)
 test "${#packages[@]}" -eq 1

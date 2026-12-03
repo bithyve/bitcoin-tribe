@@ -81,12 +81,24 @@ jobs:
           export BUNDLE_GEMFILE="$GITHUB_WORKSPACE/qa-tools/ci/tribe-build/Gemfile.cocoapods"
           export BUNDLE_FROZEN=true
           export BUNDLE_PATH="$work/cocoapods-bundler"
-          (
-            bundle install --jobs 2 --retry 2 &&
-              test "$(bundle exec pod --version)" = 1.16.2 &&
-              bundle exec pod install --deployment
-          ) > "$work/cocoapods.log" 2>&1 ||
-            { echo "iOS locked CocoaPods preparation failed"; exit 1; }
+          diagnostic="$GITHUB_WORKSPACE/qa-tools/ci/tribe-build/diagnose-ios.py"
+          bundle install --jobs 2 --retry 2 > "$work/cocoapods-bundle.log" 2>&1 ||
+            { python3 "$diagnostic" cocoapods_bundle "$work/cocoapods-bundle.log"; exit 1; }
+          pod_version="$(bundle exec pod --version 2> "$work/cocoapods-version.log")" ||
+            { python3 "$diagnostic" cocoapods_version "$work/cocoapods-version.log"; exit 1; }
+          test "$pod_version" = 1.16.2 ||
+            { echo "ios_failed_stage=cocoapods_version ios_failure_class=unexpected_pod_version"; exit 1; }
+          cp Podfile.lock "$work/pod-reviewed.lock"
+          if ! bundle exec pod install --deployment > "$work/cocoapods-deployment.log" 2>&1; then
+            if ! grep -Fq 'There were changes to the lockfile in deployment mode:' "$work/cocoapods-deployment.log"; then
+              python3 "$diagnostic" cocoapods_deployment "$work/cocoapods-deployment.log"
+              exit 1
+            fi
+            bundle exec pod install --no-repo-update > "$work/cocoapods-local-metadata.log" 2>&1 ||
+              { python3 "$diagnostic" cocoapods_deployment "$work/cocoapods-local-metadata.log"; exit 1; }
+          fi
+          bundle exec ruby "$GITHUB_WORKSPACE/qa-tools/ci/tribe-build/check-ios-pod-lock.rb"             "$work/pod-reviewed.lock" Podfile.lock
+          cmp -s Podfile.lock Pods/Manifest.lock
 
       - name: Apply the pinned fmt Apple Clang compatibility check
         shell: bash
