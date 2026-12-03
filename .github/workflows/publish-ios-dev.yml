@@ -131,7 +131,8 @@ jobs:
           source, plan = map(Path, sys.argv[1:])
           inventory = json.loads(source.read_bytes())
           model = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
-          runtime_id = 'com.apple.CoreSimulator.SimRuntime.iOS-26-4'
+          preferred_versions = ('26.4.1', '26.4')
+          valid_runtime_id = re.compile(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26-4(?:-[0-9]+)?\Z')
           valid_uuid = re.compile(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\Z')
           valid_version = re.compile(r'26\.[0-9]{1,2}(?:\.[0-9]{1,2})?\Z')
 
@@ -140,11 +141,11 @@ jobs:
           runtimes = [r for r in inventory['runtimes'] if r.get('isAvailable') is True
                       and r.get('identifier', '').startswith('com.apple.CoreSimulator.SimRuntime.iOS-')
                       and valid_version.fullmatch(r.get('version', ''))]
-          target = next((r for r in runtimes if r.get('identifier') == runtime_id
-                         and r.get('version') == '26.4'), None)
-          versions = ','.join(sorted({r['version'] for r in runtimes})) or 'none'
+          available_versions = {r['version'] for r in runtimes}
+          versions = ','.join(sorted(available_versions)) or 'none'
           print(f'ios_simulator_inventory iphone17_registered={str(model_registered).lower()} '
-                f'ios26_4_available={str(target is not None).lower()} available_ios26={versions}')
+                f'ios26_4_1_available={str("26.4.1" in available_versions).lower()} '
+                f'ios26_4_available={str("26.4" in available_versions).lower()} available_ios26={versions}')
 
 
           def known_models(runtime):
@@ -158,7 +159,7 @@ jobs:
               )
 
 
-          compatible = [r['version'] for r in runtimes if r['identifier'] != runtime_id and (
+          compatible = [r['version'] for r in runtimes if r['version'] not in preferred_versions and (
               model in known_models(r) or any(is_iphone17(d) and d.get('isAvailable') is True
                                              for d in inventory['devices'].get(r['identifier'], []))
           )]
@@ -166,26 +167,36 @@ jobs:
           if not model_registered:
               print('ios_simulator_selection=iphone17_unavailable')
               raise SystemExit(1)
-          if target is None:
-              print('ios_simulator_selection=ios26_4_unavailable')
+          candidates = [r for r in runtimes if r['version'] in preferred_versions
+                        and valid_runtime_id.fullmatch(r['identifier'])]
+          if not candidates:
+              print('ios_simulator_selection=ios26_4_line_unavailable')
               raise SystemExit(1)
-          if known_models(target) and model not in known_models(target):
+          supported = [r for r in candidates if not known_models(r) or model in known_models(r)]
+          if not supported:
               print('ios_simulator_selection=iphone17_not_supported_by_ios26_4')
+              raise SystemExit(1)
+          target = min(supported, key=lambda r: (preferred_versions.index(r['version']), r['identifier']))
+          runtime_id = target['identifier']
+          if sum(r['identifier'] == runtime_id for r in runtimes) != 1:
+              print('ios_simulator_selection=runtime_identifier_ambiguous')
               raise SystemExit(1)
 
           borrowable = sorted(d['udid'] for d in inventory['devices'].get(runtime_id, [])
                               if d.get('state') == 'Shutdown' and d.get('isAvailable') is True
                               and is_iphone17(d) and valid_uuid.fullmatch(d.get('udid', '')))
           print(f'ios_simulator_borrowable_count={len(borrowable)}')
-          plan.write_text(f'borrowed {borrowable[0]}\n' if borrowable else 'created -\n')
+          selection = f'borrowed {borrowable[0]}' if borrowable else 'created -'
+          plan.write_text(f'{selection} {runtime_id} {target["version"]}\n')
           PYTHON
-          read -r ownership selected < "$work/selection"
+          read -r ownership selected selected_runtime selected_version < "$work/selection"
+          printf 'ios_simulator_selected_runtime=%s simruntime=%s\n' "$selected_version" "$selected_runtime"
           if [[ "$ownership" = borrowed ]]; then
             udid="$selected"
           else
             udid="$(bounded 90 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
               com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
-              com.apple.CoreSimulator.SimRuntime.iOS-26-4 2> "$work/create.log")" || {
+              "$selected_runtime" 2> "$work/create.log")" || {
                 code=$?
                 classify_simctl_failure create "$code" "$work/create.log"
                 fail simulator_create
