@@ -20,6 +20,7 @@ jobs:
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/tribe-simulator-smoke.XXXXXXXX")"
           udid=
+          ownership=
           uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
 
           bounded() {
@@ -46,12 +47,21 @@ jobs:
             status=$?
             trap - EXIT
             if [[ "$udid" =~ $uuid_pattern ]]; then
-              bounded 15 xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-              if bounded 25 xcrun simctl delete "$udid" >/dev/null 2>&1; then
-                echo 'ios_simulator_cleanup=pass'
-              else
-                echo 'ios_simulator_cleanup=failed'
-                status=1
+              if [[ "$ownership" = borrowed ]]; then
+                if bounded 25 xcrun simctl shutdown "$udid" >/dev/null 2>&1; then
+                  echo 'ios_simulator_cleanup=pass action=shutdown_only'
+                else
+                  echo 'ios_simulator_cleanup=failed action=shutdown_only'
+                  status=1
+                fi
+              elif [[ "$ownership" = created ]]; then
+                bounded 15 xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+                if bounded 25 xcrun simctl delete "$udid" >/dev/null 2>&1; then
+                  echo 'ios_simulator_cleanup=pass action=delete_created'
+                else
+                  echo 'ios_simulator_cleanup=failed action=delete_created'
+                  status=1
+                fi
               fi
             fi
             rm -rf -- "$work"
@@ -85,10 +95,104 @@ jobs:
           maestro="$work/maestro/bin/maestro"
           test -x "$maestro" || fail maestro_executable
 
-          udid="$(bounded 30 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
-            com.apple.CoreSimulator.SimRuntime.iOS-26-4 2> "$work/create.log")" || fail simulator_create
+          classify_simctl_failure() {
+            python3 - "$@" <<'PYTHON'
+          from pathlib import Path
+          import re
+          import sys
+
+          stage, status, logfile = sys.argv[1:]
+          with Path(logfile).open('rb') as log:
+              message = log.read(64 * 1024).decode(errors='replace').lower()
+          classes = (
+              ('runtime_missing', r'invalid runtime|unable to find (?:a |the )?runtime|runtime .*not (?:available|installed|found)|simruntime\.ios.*not found'),
+              ('device_type_missing', r'invalid device type|unable to find (?:a |the )?device type|device type .*not (?:available|installed|found)'),
+              ('permissions', r'permission denied|operation not permitted|not authorized|access denied|read-only file system'),
+              ('core_simulator_service', r'coresimulatorservice|coresimulator\.simerror|connection (?:invalid|interrupted)|failed to (?:initialize|load) device set'),
+          )
+          kind = 'timeout' if status == '124' else next(
+              (name for name, pattern in classes if re.search(pattern, message)), 'other'
+          )
+          print(f'ios_simulator_error stage={stage} class={kind} exit={status}')
+          PYTHON
+          }
+
+          bounded 25 xcrun simctl list -j > "$work/inventory.json" 2> "$work/inventory.log" || {
+            code=$?
+            classify_simctl_failure inventory "$code" "$work/inventory.log"
+            fail simulator_inventory
+          }
+          python3 - "$work/inventory.json" "$work/selection" 2> "$work/selection.log" <<'PYTHON' || fail simulator_selection
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          source, plan = map(Path, sys.argv[1:])
+          inventory = json.loads(source.read_bytes())
+          model = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+          runtime_id = 'com.apple.CoreSimulator.SimRuntime.iOS-26-4'
+          valid_uuid = re.compile(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\Z')
+          valid_version = re.compile(r'26\.[0-9]{1,2}(?:\.[0-9]{1,2})?\Z')
+
+          model_registered = any(t.get('identifier') == model and t.get('isAvailable', True) is True
+                                 for t in inventory['devicetypes'])
+          runtimes = [r for r in inventory['runtimes'] if r.get('isAvailable') is True
+                      and r.get('identifier', '').startswith('com.apple.CoreSimulator.SimRuntime.iOS-')
+                      and valid_version.fullmatch(r.get('version', ''))]
+          target = next((r for r in runtimes if r.get('identifier') == runtime_id
+                         and r.get('version') == '26.4'), None)
+          versions = ','.join(sorted({r['version'] for r in runtimes})) or 'none'
+          print(f'ios_simulator_inventory iphone17_registered={str(model_registered).lower()} '
+                f'ios26_4_available={str(target is not None).lower()} available_ios26={versions}')
+
+
+          def known_models(runtime):
+              return {row['identifier'] for row in runtime.get('supportedDeviceTypes', [])
+                      if isinstance(row, dict) and isinstance(row.get('identifier'), str)}
+
+
+          def is_iphone17(device):
+              return device.get('deviceTypeIdentifier') == model or (
+                  not device.get('deviceTypeIdentifier') and device.get('name') == 'iPhone 17'
+              )
+
+
+          compatible = [r['version'] for r in runtimes if r['identifier'] != runtime_id and (
+              model in known_models(r) or any(is_iphone17(d) and d.get('isAvailable') is True
+                                             for d in inventory['devices'].get(r['identifier'], []))
+          )]
+          print('ios_simulator_reported_iPhone17_alternates=' + (','.join(sorted(set(compatible))) or 'none'))
+          if not model_registered:
+              print('ios_simulator_selection=iphone17_unavailable')
+              raise SystemExit(1)
+          if target is None:
+              print('ios_simulator_selection=ios26_4_unavailable')
+              raise SystemExit(1)
+          if known_models(target) and model not in known_models(target):
+              print('ios_simulator_selection=iphone17_not_supported_by_ios26_4')
+              raise SystemExit(1)
+
+          borrowable = sorted(d['udid'] for d in inventory['devices'].get(runtime_id, [])
+                              if d.get('state') == 'Shutdown' and d.get('isAvailable') is True
+                              and is_iphone17(d) and valid_uuid.fullmatch(d.get('udid', '')))
+          print(f'ios_simulator_borrowable_count={len(borrowable)}')
+          plan.write_text(f'borrowed {borrowable[0]}\n' if borrowable else 'created -\n')
+          PYTHON
+          read -r ownership selected < "$work/selection"
+          if [[ "$ownership" = borrowed ]]; then
+            udid="$selected"
+          else
+            udid="$(bounded 30 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+              com.apple.CoreSimulator.SimRuntime.iOS-26-4 2> "$work/create.log")" || {
+                code=$?
+                classify_simctl_failure create "$code" "$work/create.log"
+                fail simulator_create
+              }
+          fi
           [[ "$udid" =~ $uuid_pattern ]] || fail simulator_identifier
+          printf 'ios_simulator_device=%s\n' "$ownership"
           bounded 25 xcrun simctl boot "$udid" > "$work/boot.log" 2>&1 || fail simulator_boot
           bounded 170 xcrun simctl bootstatus "$udid" -b >> "$work/boot.log" 2>&1 || fail simulator_bootstatus
           echo 'ios_simulator_boot=pass'
