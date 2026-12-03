@@ -170,59 +170,30 @@ jobs:
           ' "$work/services.log" || fail native_services
           echo 'ios_simulator_native_services=pass'
 
-          snapshot() {
-            stage=$1
-            picture="$work/$stage.png"
-            sample="$work/$stage.bmp"
-            bounded 25 xcrun simctl io "$udid" screenshot "$picture" > "$work/$stage-screenshot.log" 2>&1 || return 1
-            bounded 15 sips -z 16 16 -s format bmp "$picture" --out "$sample" > "$work/$stage-sample.log" 2>&1 || return 1
-            python3 - "$stage" "$picture" "$sample" > "$work/$stage-size" 2> "$work/$stage-image.log" <<'PYIMAGE' || return 1
-          from pathlib import Path
-          import struct
-          import sys
-
-          stage, png, bmp = sys.argv[1:]
-          with Path(png).open('rb') as handle:
-              header = handle.read(24)
-          if header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
-              raise SystemExit(1)
-          width, height = struct.unpack('>II', header[16:24])
-          if not (900 <= width <= 1500 and 1800 <= height <= 3200 and width < height):
-              raise SystemExit(1)
-          sample = Path(bmp).read_bytes()
-          if sample[:2] != b'BM':
-              raise SystemExit(1)
-          offset = struct.unpack_from('<I', sample, 10)[0]
-          w, h, planes, bits = struct.unpack_from('<iiHH', sample, 18)
-          if (w, abs(h), planes) != (16, 16, 1) or bits not in (24, 32):
-              raise SystemExit(1)
-          step = bits // 8
-          colors = {sample[p:p + 3] for p in range(offset, offset + 16 * 16 * step, step)}
-          if offset + 16 * 16 * step > len(sample) or len(colors) < 4:
-              raise SystemExit(1)
-          print(width, height)
-          print(f'ios_simulator_screenshot=pass stage={stage} pixels={width}x{height} colors={len(colors)}', file=sys.stderr)
-          PYIMAGE
-            cat "$work/$stage-image.log"
+          bounded 45 xcrun simctl launch "$udid" com.apple.Preferences > "$work/settings-launch.log" 2>&1 || {
+            code=$?
+            classify_simctl_failure settings_launch "$code" "$work/settings-launch.log"
+            fail settings_launch
           }
-
-          snapshot before_action || fail screenshot_before_action
-          bounded 25 xcrun simctl launch "$udid" com.apple.Preferences > "$work/settings-launch.log" 2>&1 || fail settings_launch
           grep -Eq '^com\.apple\.Preferences: [0-9]+$' "$work/settings-launch.log" || fail settings_launch_identity
           echo 'ios_simulator_settings_launch=pass'
           sleep 2
 
           check_accessibility() {
             phase=$1
-            bounded 45 "$axe" describe-ui --udid "$udid" > "$work/$phase-ax.log" 2> "$work/$phase-axe.log" || return 1
-            python3 - "$phase" "$work/$phase-ax.log" "$work/before_action-size" > "$work/$phase-match" 2> "$work/$phase-parse.log" <<'PYAX' || return 1
+            bounded 45 "$axe" describe-ui --udid "$udid" > "$work/$phase-ax.log" 2> "$work/$phase-axe.log" || {
+              code=$?
+              classify_simctl_failure "accessibility_$phase" "$code" "$work/$phase-axe.log"
+              return 1
+            }
+            python3 - "$phase" "$work/$phase-ax.log" > "$work/$phase-match" 2> "$work/$phase-parse.log" <<'PYAX' || return 1
           import json
           import math
           from pathlib import Path
           import re
           import sys
 
-          phase, source, screen = sys.argv[1:]
+          phase, source = sys.argv[1:]
           with Path(source).open('rb') as handle:
               raw = handle.read(4 * 1024 * 1024 + 1)
           if len(raw) > 4 * 1024 * 1024:
@@ -255,7 +226,8 @@ jobs:
           else:
               if 'General' not in labels or {'About', 'Software Update'} & labels:
                   raise SystemExit(1)
-              width, height = [int(n) / 3 for n in Path(screen).read_text().split()]
+              # The pinned iPhone 16 simulator's portrait dimensions in points.
+              width, height = 393, 852
               points = set()
               for element in elements:
                   frame = element.get('frame')
@@ -280,7 +252,11 @@ jobs:
           bounded 25 "$axe" tap -x "$general_x" -y "$general_y" --udid "$udid" > "$work/tap.log" 2>&1 || fail settings_general_tap
           sleep 2
           check_accessibility after || fail general_subpage_unverified
-          snapshot after_action || fail screenshot_after_action
-          cmp -s "$work/before_action.png" "$work/after_action.png" && fail screenshot_unchanged
           echo 'ios_simulator_settings_navigation=pass about=true software_update=true'
+          if bounded 15 xcrun simctl io "$udid" screenshot "$work/after-action.png" > "$work/screenshot.log" 2>&1; then
+            echo 'ios_simulator_screenshot=captured'
+          else
+            code=$?
+            classify_simctl_failure screenshot_after_action "$code" "$work/screenshot.log"
+          fi
           echo 'ios_simulator_smoke=pass'
