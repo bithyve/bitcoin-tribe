@@ -2,18 +2,17 @@ import XCTest
 
 final class SettingsVisibilityTests: XCTestCase {
     @MainActor
-    func testSettingsIsVisible() {
+    func testOwnedAppIsVisible() {
         continueAfterFailure = false
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.launch()
+        print("QA_OWNED_UI_CASE_ENTERED")
+        let app = XCUIApplication()
+        app.launch()
+        print("QA_OWNED_UI_APP_LAUNCHED")
 
-        let row = settings.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@ OR label == %@", "Airplane Mode", "General"))
-            .firstMatch
         XCTAssertTrue(
-            row.waitForExistence(timeout: 20),
-            "Expected an Apple Settings row in the accessibility hierarchy"
+            app.staticTexts["Settings Smoke"].waitForExistence(timeout: 20),
+            "Expected the QA host application's accessibility label"
         )
-        XCTAssertEqual(settings.state, .runningForeground)
+        XCTAssertEqual(app.state, .runningForeground)
     }
 }

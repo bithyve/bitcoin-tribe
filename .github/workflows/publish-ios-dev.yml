@@ -228,13 +228,17 @@ jobs:
             -destination-timeout 25 -derivedDataPath "$work/derived" -parallel-testing-enabled NO \
             -testLanguage en -testRegion US -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
-            -only-testing:SettingsSmokeUITests/SettingsVisibilityTests/testSettingsIsVisible \
+            -only-testing:SettingsSmokeUITests/SettingsVisibilityTests/testOwnedAppIsVisible \
             -resultBundlePath "$work/SettingsSmoke.xcresult" > "$work/xcui-test.log" 2>&1 || {
               code=$?
               started=false
-              if grep -Eq 'Test Case .*testSettingsIsVisible.* started' "$work/xcui-test.log"; then started=true; fi
-              printf 'ios_simulator_xcui_error exit=%s case_started=%s\n' "$code" "$started"
-              fail xcui_settings
+              if grep -Eq 'Test Case .*testOwnedAppIsVisible.* started' "$work/xcui-test.log"; then started=true; fi
+              entered=false
+              launched=false
+              if grep -Fq 'QA_OWNED_UI_CASE_ENTERED' "$work/xcui-test.log"; then entered=true; fi
+              if grep -Fq 'QA_OWNED_UI_APP_LAUNCHED' "$work/xcui-test.log"; then launched=true; fi
+              printf 'ios_simulator_xcui_error exit=%s case_started=%s case_entered=%s app_launched=%s\n' "$code" "$started" "$entered" "$launched"
+              fail xcui_owned_app
             }
           bounded 15 xcrun xcresulttool get test-results summary --path "$work/SettingsSmoke.xcresult" \
             > "$work/xcui-summary.json" 2> "$work/xcui-summary.log" || fail xcui_summary
@@ -247,5 +251,5 @@ jobs:
           if summary.get('totalTestCount') != 1 or summary.get('passedTests') != 1:
               raise SystemExit(1)
           PYSUMMARY
-          echo 'ios_simulator_xcui_settings=pass passed_tests=1'
+          echo 'ios_simulator_xcui_owned_app=pass passed_tests=1'
           echo 'ios_simulator_smoke=pass'
