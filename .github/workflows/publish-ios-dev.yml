@@ -13,14 +13,13 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
-      - name: Verify the owned QA app on iPhone 17 and iOS 26.2
+      - name: Verify the owned QA app on iPhone 16 and iOS 18.5
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/tribe-simulator-smoke.XXXXXXXX")"
           udid=
-          ownership=
           boot_requested=false
           uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
 
@@ -47,22 +46,12 @@ jobs:
           cleanup() {
             status=$?
             trap - EXIT
-            if [[ "$udid" =~ $uuid_pattern ]]; then
-              if [[ "$ownership" = borrowed && "$boot_requested" = true ]]; then
-                if bounded 25 xcrun simctl shutdown "$udid" >/dev/null 2>&1; then
-                  echo 'ios_simulator_cleanup=pass action=shutdown_only'
-                else
-                  echo 'ios_simulator_cleanup=failed action=shutdown_only'
-                  status=1
-                fi
-              elif [[ "$ownership" = created ]]; then
-                bounded 15 xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-                if bounded 25 xcrun simctl delete "$udid" >/dev/null 2>&1; then
-                  echo 'ios_simulator_cleanup=pass action=delete_created'
-                else
-                  echo 'ios_simulator_cleanup=failed action=delete_created'
-                  status=1
-                fi
+            if [[ "$udid" =~ $uuid_pattern && "$boot_requested" = true ]]; then
+              if bounded 25 xcrun simctl shutdown "$udid" >/dev/null 2>&1; then
+                echo 'ios_simulator_cleanup=pass action=shutdown_only'
+              else
+                echo 'ios_simulator_cleanup=failed action=shutdown_only'
+                status=1
               fi
             fi
             rm -rf -- "$work"
@@ -77,12 +66,13 @@ jobs:
             exit 1
           }
 
-          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
           test "$(uname -m)" = arm64 || fail runner_architecture
           [[ "$(sw_vers -productVersion)" =~ ^15\.[0-9]+(\.[0-9]+)?$ ]] || fail runner_os
-          test "$(xcodebuild -version 2>/dev/null)" = $'Xcode 26.3\nBuild version 17C529' || fail xcode_version
-          test "$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" = 26.2 || fail simulator_sdk
-          echo 'ios_simulator_host=macos-15 xcode=26.3 sdk=26.2'
+          test "$(xcodebuild -version 2>/dev/null)" = $'Xcode 16.4\nBuild version 16F6' || fail xcode_version
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" = 18.5 || fail simulator_sdk
+          bounded 15 xcrun xcresulttool get test-results summary --help > "$work/xcresult-help.log" 2>&1 || fail xcresult_tool
+          echo 'ios_simulator_host=macos-15 xcode=16.4 sdk=18.5'
           echo 'ios_simulator_toolchain=pass'
 
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || fail source_revision
@@ -124,92 +114,45 @@ jobs:
           PYTHON
           }
 
-          bounded 120 xcrun simctl list -j > "$work/inventory.json" 2> "$work/inventory.log" || {
+          bounded 120 xcrun simctl list -j devices available > "$work/devices.json" 2> "$work/devices.log" || {
             code=$?
-            classify_simctl_failure inventory "$code" "$work/inventory.log"
-            fail simulator_inventory
+            classify_simctl_failure inventory_devices "$code" "$work/devices.log"
+            fail simulator_inventory_devices
           }
-          python3 - "$work/inventory.json" "$work/selection" 2> "$work/selection.log" <<'PYTHON' || fail simulator_selection
+          bounded 45 xcrun simctl list -j runtimes > "$work/runtimes.json" 2> "$work/runtimes.log" || {
+            code=$?
+            classify_simctl_failure inventory_runtimes "$code" "$work/runtimes.log"
+            fail simulator_inventory_runtimes
+          }
+          python3 - "$work/devices.json" "$work/runtimes.json" "$work/selection" 2> "$work/selection.log" <<'PYTHON' || fail simulator_selection
           import json
           from pathlib import Path
           import re
           import sys
 
-          source, plan = map(Path, sys.argv[1:])
-          inventory = json.loads(source.read_bytes())
-          model = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
-          expected_version = '26.2'
-          expected_runtime_id = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+          devices_path, runtimes_path, plan = map(Path, sys.argv[1:])
+          devices = json.loads(devices_path.read_bytes())['devices']
+          runtimes = json.loads(runtimes_path.read_bytes())['runtimes']
+          model = 'com.apple.CoreSimulator.SimDeviceType.iPhone-16'
+          runtime_id = 'com.apple.CoreSimulator.SimRuntime.iOS-18-5'
           valid_uuid = re.compile(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\Z')
-          valid_version = re.compile(r'26\.[0-9]{1,2}(?:\.[0-9]{1,2})?\Z')
-
-          model_registered = any(t.get('identifier') == model and t.get('isAvailable', True) is True
-                                 for t in inventory['devicetypes'])
-          runtimes = [r for r in inventory['runtimes'] if r.get('isAvailable') is True
-                      and r.get('identifier', '').startswith('com.apple.CoreSimulator.SimRuntime.iOS-')
-                      and valid_version.fullmatch(r.get('version', ''))]
-          available_versions = {r['version'] for r in runtimes}
-          versions = ','.join(sorted(available_versions)) or 'none'
-          print(f'ios_simulator_inventory iphone17_registered={str(model_registered).lower()} '
-                f'ios26_2_available={str(expected_version in available_versions).lower()} available_ios26={versions}')
-
-
-          def known_models(runtime):
-              return {row['identifier'] for row in runtime.get('supportedDeviceTypes', [])
-                      if isinstance(row, dict) and isinstance(row.get('identifier'), str)}
-
-
-          def is_iphone17(device):
-              return device.get('deviceTypeIdentifier') == model or (
-                  not device.get('deviceTypeIdentifier') and device.get('name') == 'iPhone 17'
-              )
-
-
-          compatible = [r['version'] for r in runtimes if r['version'] != expected_version and (
-              model in known_models(r) or any(is_iphone17(d) and d.get('isAvailable') is True
-                                             for d in inventory['devices'].get(r['identifier'], []))
-          )]
-          print('ios_simulator_reported_iPhone17_alternates=' + (','.join(sorted(set(compatible))) or 'none'))
-          if not model_registered:
-              print('ios_simulator_selection=iphone17_unavailable')
+          runtime = [r for r in runtimes if r.get('identifier') == runtime_id]
+          runtime_available = (len(runtime) == 1 and runtime[0].get('version') == '18.5'
+                               and runtime[0].get('isAvailable') is True)
+          borrowable = sorted({d['udid'] for d in devices.get(runtime_id, [])
+                               if d.get('state') == 'Shutdown' and d.get('isAvailable') is True
+                               and d.get('deviceTypeIdentifier') == model
+                               and valid_uuid.fullmatch(d.get('udid', ''))})
+          print(f'ios_simulator_inventory ios18_5_available={str(runtime_available).lower()} '
+                f'iphone16_borrowable_count={len(borrowable)}')
+          if not runtime_available or not borrowable:
               raise SystemExit(1)
-          candidates = [r for r in runtimes if r['version'] == expected_version
-                        and r['identifier'] == expected_runtime_id]
-          if not candidates:
-              print('ios_simulator_selection=ios26_2_unavailable')
-              raise SystemExit(1)
-          supported = [r for r in candidates if not known_models(r) or model in known_models(r)]
-          if not supported:
-              print('ios_simulator_selection=iphone17_not_supported_by_ios26_2')
-              raise SystemExit(1)
-          target = supported[0]
-          runtime_id = target['identifier']
-          if sum(r['identifier'] == runtime_id for r in runtimes) != 1:
-              print('ios_simulator_selection=runtime_identifier_ambiguous')
-              raise SystemExit(1)
-
-          borrowable = sorted(d['udid'] for d in inventory['devices'].get(runtime_id, [])
-                              if d.get('state') == 'Shutdown' and d.get('isAvailable') is True
-                              and is_iphone17(d) and valid_uuid.fullmatch(d.get('udid', '')))
-          print(f'ios_simulator_borrowable_count={len(borrowable)}')
-          selection = f'borrowed {borrowable[0]}' if borrowable else 'created -'
-          plan.write_text(f'{selection} {runtime_id} {target["version"]}\n')
+          plan.write_text(f'{borrowable[0]} {runtime_id} 18.5\n')
           PYTHON
-          read -r ownership selected selected_runtime selected_version < "$work/selection"
+          read -r udid selected_runtime selected_version < "$work/selection"
           printf 'ios_simulator_selected_runtime=%s simruntime=%s\n' "$selected_version" "$selected_runtime"
-          if [[ "$ownership" = borrowed ]]; then
-            udid="$selected"
-          else
-            udid="$(bounded 90 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-              com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
-              "$selected_runtime" 2> "$work/create.log")" || {
-                code=$?
-                classify_simctl_failure create "$code" "$work/create.log"
-                fail simulator_create
-              }
-          fi
           [[ "$udid" =~ $uuid_pattern ]] || fail simulator_identifier
-          printf 'ios_simulator_device=%s\n' "$ownership"
+          echo 'ios_simulator_device=borrowed'
 
           project="$work/source/ci/ios-settings-smoke/SettingsSmoke.xcodeproj"
           destination="platform=iOS Simulator,id=$udid"
