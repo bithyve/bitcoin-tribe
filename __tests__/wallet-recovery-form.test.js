@@ -95,6 +95,16 @@ async function submit() {
   });
 }
 
+it('disables native keyboard corrections in every recovery field', () => {
+  const fields = screen.root.findAllByType('SeedInput');
+
+  expect(fields).toHaveLength(12);
+  fields.forEach(({ props }) => {
+    expect(props.autoCorrect).toBe(false);
+    expect(props.spellCheck).toBe(false);
+  });
+});
+
 it('gives incomplete-phrase feedback before trying to restore an empty form', async () => {
   await submit();
 

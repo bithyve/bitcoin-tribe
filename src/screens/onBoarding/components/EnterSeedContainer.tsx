@@ -135,6 +135,8 @@ function EnterSeedContainer() {
           value={item?.name}
           returnKeyType={isSeedFilled ? 'done' : 'next'}
           autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
           keyboardType={'default'}
           onChangeText={text => {
             const name = text.trim().toLowerCase();
