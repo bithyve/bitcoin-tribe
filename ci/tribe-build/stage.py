@@ -102,7 +102,10 @@ def inputs(app, platform):
     elif platform == "ios":
         ios = app / "node_modules/orbis1-sdk-rn/ios"
         framework = ios / "rgb_libFFI.xcframework"
-        shutil.rmtree(framework)
+        require(ios.is_dir() and not ios.is_symlink() and not framework.is_symlink())
+        if framework.exists():
+            require(framework.is_dir())
+            shutil.rmtree(framework)
         shutil.copytree(output / "ios/rgb_libFFI.xcframework", framework)
         shutil.copyfile(output / "ios/RgbLib.swift", ios / "RgbLib.swift")
     else:
