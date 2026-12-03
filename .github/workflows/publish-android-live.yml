@@ -62,6 +62,7 @@ jobs:
         run: python3 qa-tools/ci/tribe-build/stage.py inputs app android
 
       - name: Sign verify and encrypt the AAB
+        id: android_build
         shell: bash
         env:
           TRIBE_ANDROID_KEY: ${{ secrets.SIGNING_KEY }}
@@ -75,6 +76,16 @@ jobs:
         with:
           name: tribe-308-android-encrypted
           path: ${{ runner.temp }}/tribe-308-android.tar.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Transfer encrypted sanitized Gradle failure only
+        if: ${{ failure() && steps.android_build.outputs.gradle_diagnostic == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tribe-308-android-gradle-diagnostic-encrypted
+          path: ${{ runner.temp }}/tribe-308-android-gradle-diagnostic.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1

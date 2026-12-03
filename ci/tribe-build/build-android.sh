@@ -26,6 +26,7 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$app/android/local.properties"
   code=$?
   echo "Production Android build failed"
   python3 "$tooling/diagnose-gradle.py" "$work/android-build.log"
+  python3 "$tooling/seal-gradle-failure.py" "$app" "$work/android-build.log" || true
   printf 'android_gradle_exit=%s\n' "$code"
   exit "$code"
 }

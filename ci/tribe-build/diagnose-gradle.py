@@ -15,6 +15,9 @@ STATUS_TASK = re.compile(rf"^\s*> Task {TASK} FAILED\s*$", re.M)
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 ERROR_CLASSES = (
+    ("gradle_wrapper_network", r"(?:org\.gradle\.wrapper|Could not install Gradle distribution)[\s\S]{0,4000}(?:UnknownHostException|ConnectException|SSLHandshakeException|Read timed out)|(?:UnknownHostException|ConnectException|SSLHandshakeException|Read timed out)[\s\S]{0,4000}org\.gradle\.wrapper"),
+    ("gradle_wrapper_distribution", r"Could not install Gradle distribution|Gradle distribution checksum verification failed|Could not find or load main class org\.gradle\.wrapper\.GradleWrapperMain|gradle-wrapper\.jar.*(?:not found|No such file)"),
+    ("gradle_launcher", r"Unknown command-line option[^\n]*--no-daemon|Cannot run Gradle without a daemon|Unable to start (?:the daemon process|Gradle)|Could not create the Java Virtual Machine|Could not start the daemon|Gradle could not start your build"),
     ("ndk", r"\[CXX11(?:01|02|04)\]|NDK.*(?:source\.properties|not installed|does not match|side by side|required|missing)|No version of NDK"),
     ("signing", r"Keystore.*(?:not found|incorrect|invalid|password)|Cannot recover key|Failed to read key|No key with alias|Failed to sign"),
     ("codegen", r"(?:codegen|generated/source/codegen).*(?:not found|does not exist|not an existing directory|failed to generate)|Failed to generate.*(?:schema|codegen)|Cannot find module ['\"]@react-native/codegen"),
