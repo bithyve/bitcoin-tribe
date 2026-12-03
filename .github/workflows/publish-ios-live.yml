@@ -10,7 +10,9 @@ jobs:
   credential-check:
     if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-308' }}
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 20
+    env:
+      BUNDLE_FROZEN: 'true'
     steps:
       - name: Check out the reviewed probe
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -30,14 +32,25 @@ jobs:
         working-directory: ci/tribe-signing
         run: |
           umask 077
+          export BUNDLE_PATH="$RUNNER_TEMP/tribe-signing-bundle"
+          export BUNDLE_APP_CONFIG="$RUNNER_TEMP/tribe-signing-bundle-config"
           sudo xcode-select --switch /Applications/Xcode_26.0.1.app/Contents/Developer
           xcodebuild -version | grep -Fx 'Xcode 26.0.1'
-          BUNDLE_FROZEN=true bundle install --jobs 2 --retry 2             > "$RUNNER_TEMP/tribe-credential-bundle.log" 2>&1 ||
-            { echo "ios_signing_preflight_failed_stage=dependencies"; exit 1; }
+          ruby -e 'puts "ios_ruby_version=#{RUBY_VERSION}"; puts "ios_ruby_platform=#{RUBY_PLATFORM}"'
+          bundle --version
+          log="$RUNNER_TEMP/tribe-credential-bundle.log"
+          if ! bundle install --jobs 2 --retry 2 > "$log" 2>&1; then
+            echo "ios_signing_preflight_failed_stage=dependencies"
+            python3 diagnose-bundler.py "$log" Gemfile.lock
+            exit 1
+          fi
+          bundle exec ruby -e 'version = Gem::Specification.find_by_name("fastlane").version.to_s; abort unless version == "2.229.1"; puts "ios_locked_fastlane=#{version}"'
 
       - name: Check exact Match asset access and distribution identity
         shell: bash
         env:
+          BUNDLE_PATH: ${{ runner.temp }}/tribe-signing-bundle
+          BUNDLE_APP_CONFIG: ${{ runner.temp }}/tribe-signing-bundle-config
           MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -50,8 +63,11 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import os
+          import shutil
 
           root = Path(os.environ["RUNNER_TEMP"])
           for name in ("tribe-credential-bundle", "tribe-keychain", "tribe-match"):
               (root / (name + ".log")).unlink(missing_ok=True)
+          for name in ("tribe-signing-bundle", "tribe-signing-bundle-config"):
+              shutil.rmtree(root / name, ignore_errors=True)
           PY
