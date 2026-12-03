@@ -1,5 +1,4 @@
 import React, {
-  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -52,13 +51,20 @@ function EnterSeedContainer() {
   const styles = React.useMemo(() => getStyles(theme), [theme]);
   const { setKey } = useContext(AppContext);
   const inputRef = useRef<RNTextInput[]>([]);
-  const [seedData, setSeedData] = useState<seedWordItem[]>();
-  const [suggestedWords, setSuggestedWords] = useState([]);
+  const [seedData, setSeedData] = useState<seedWordItem[]>(() =>
+    Array.from({ length: 12 }, (_, index) => ({
+      id: index + 1,
+      name: '',
+      invalid: false,
+    })),
+  );
+  const [suggestedWords, setSuggestedWords] = useState<string[]>([]);
   const [visible, setVisible] = useState(false);
   const [visibleLoader, setVisibleLoader] = useState(false);
   const [onChangeIndex, setOnChangeIndex] = useState(-1);
   const { mutateAsync, status, isLoading } = useMutation(ApiHandler.restoreApp);
   const setupNewAppMutation = useMutation(ApiHandler.setupNewApp);
+  const restoreInProgress = useRef(false);
 
   useEffect(() => {
     if (status === 'success') {
@@ -76,37 +82,16 @@ function EnterSeedContainer() {
     }
   }, [setupNewAppMutation.isError, setupNewAppMutation.isSuccess]);
 
-  const generateSeedWordsArray = useCallback(() => {
-    const seedArray = [];
-    for (let i = 1; i <= 12; i++) {
-      seedArray.push({
-        id: i,
-        name: '',
-        invalid: false,
-      });
-    }
-    return seedArray;
-  }, []);
-
-  useEffect(() => {
-    setSeedData(generateSeedWordsArray());
-  }, []);
-
-  const getSuggestedWords = text => {
-    const filteredData = bip39.wordlists.english.filter(data =>
-      data.toLowerCase().startsWith(text),
+  const updateSeedWord = (
+    index: number,
+    update: (word: seedWordItem) => seedWordItem,
+  ) => {
+    setSeedData(current =>
+      current.map((word, position) => (position === index ? update(word) : word)),
     );
-    setSuggestedWords(filteredData);
   };
 
-  const isSeedFilled = (index: number) => {
-    for (let i = 0; i < index; i++) {
-      if (seedData[i].invalid) {
-        return false;
-      }
-    }
-    return true;
-  };
+  const isSeedFilled = seedData.every(({ name }) => name.length > 0);
   const getPosition = (index: number) => {
     switch (index) {
       case 0:
@@ -148,31 +133,29 @@ function EnterSeedContainer() {
           ]}
           placeholder={`Enter ${getPlaceholderSuperScripted(index)} word`}
           value={item?.name}
-          returnKeyType={isSeedFilled(12) ? 'done' : 'next'}
+          returnKeyType={isSeedFilled ? 'done' : 'next'}
           autoCapitalize="none"
           keyboardType={'default'}
           onChangeText={text => {
-            const data = [...seedData];
-            data[index].name = text.trim();
-            setSeedData(data);
-            if (text.length > 1) {
-              setOnChangeIndex(index);
-              getSuggestedWords(text.toLowerCase());
-            } else {
-              setSuggestedWords([]);
-            }
+            const name = text.trim().toLowerCase();
+            updateSeedWord(index, word => ({ ...word, name, invalid: false }));
+            setOnChangeIndex(index);
+            setSuggestedWords(
+              name.length > 1
+                ? bip39.wordlists.english.filter(word => word.startsWith(name))
+                : [],
+            );
           }}
           onBlur={() => {
-            if (!bip39.wordlists.english.includes(seedData[index].name)) {
-              const data = [...seedData];
-              data[index].invalid = true;
-              setSeedData(data);
-            }
+            updateSeedWord(index, word => ({
+              ...word,
+              invalid:
+                word.name.length > 0 &&
+                !bip39.wordlists.english.includes(word.name),
+            }));
           }}
           onFocus={() => {
-            const data = [...seedData];
-            data[index].invalid = false;
-            setSeedData(data);
+            updateSeedWord(index, word => ({ ...word, invalid: false }));
             setSuggestedWords([]);
             setOnChangeIndex(index);
           }}
@@ -186,35 +169,33 @@ function EnterSeedContainer() {
   };
 
   const onPressHandleNext = async () => {
-    if (isSeedFilled(12)) {
-      let seedWord = '';
-      for (let i = 0; i < seedData.length; i++) {
-        seedWord += `${seedData[i].name} `;
-      }
-      const mnemonic = seedWord.trim();
-      if (bip39.validateMnemonic(mnemonic)) {
-        try {
-          await mutateAsync(mnemonic);
-        } catch (error) {
-          if (error instanceof Error && error.message === 'No backup found') {
-            setVisibleLoader(false);
-            navigation.navigate(NavigationRoutes.IMPORTRGBBACKUP, { mnemonic });
-          } else {
-            setVisibleLoader(false);
-            const reason = error instanceof Error && error.message;
-            Toast(
-              reason || 'Could not recover the wallet. Please try again.',
-              true,
-            );
-          }
-        }
-      } else {
-        setVisibleLoader(false);
-        Toast(onBoarding.invalidMnemonic, true);
-      }
-    } else {
-      setVisibleLoader(false);
+    if (restoreInProgress.current) return;
+    if (!isSeedFilled) {
       Toast(onBoarding.enterRecoveryPhrase, true);
+      return;
+    }
+    const mnemonic = seedData.map(({ name }) => name).join(' ');
+    if (!bip39.validateMnemonic(mnemonic)) {
+      Toast(onBoarding.invalidMnemonic, true);
+      return;
+    }
+
+    restoreInProgress.current = true;
+    setVisibleLoader(true);
+    try {
+      await mutateAsync(mnemonic);
+    } catch (error) {
+      restoreInProgress.current = false;
+      setVisibleLoader(false);
+      if (error instanceof Error && error.message === 'No backup found') {
+        navigation.navigate(NavigationRoutes.IMPORTRGBBACKUP, { mnemonic });
+      } else {
+        const reason = error instanceof Error && error.message;
+        Toast(
+          reason || 'Could not recover the wallet. Please try again.',
+          true,
+        );
+      }
     }
   };
 
@@ -305,14 +286,17 @@ function EnterSeedContainer() {
                 key={word ? `${word + wordIndex}` : wordIndex}
                 style={styles.suggestionTouchView}
                 onPress={() => {
-                  if (onChangeIndex == 4 || onChangeIndex == 11)
-                    Keyboard.dismiss();
-                  const data = [...seedData];
-                  data[onChangeIndex].name = word.trim();
-                  setSeedData(data);
+                  updateSeedWord(onChangeIndex, current => ({
+                    ...current,
+                    name: word,
+                    invalid: false,
+                  }));
                   setSuggestedWords([]);
+                  if (onChangeIndex === 4 || onChangeIndex === 11) {
+                    Keyboard.dismiss();
+                  }
                   if (onChangeIndex < 11) {
-                    inputRef.current[onChangeIndex + 1].focus();
+                    inputRef.current[onChangeIndex + 1]?.focus();
                   }
                 }}>
                 <AppText style={styles.suggestedWordStyle} variant="body2">
@@ -325,12 +309,7 @@ function EnterSeedContainer() {
       ) : null}
       <Buttons
         disabled={visibleLoader || isLoading}
-        primaryOnPress={() => {
-          setVisibleLoader(true);
-          setTimeout(() => {
-            onPressHandleNext();
-          }, 500);
-        }}
+        primaryOnPress={onPressHandleNext}
         width={'100%'}
         primaryTitle={common.next}
       />
