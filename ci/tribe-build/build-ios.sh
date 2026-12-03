@@ -43,6 +43,7 @@ xcodebuild -workspace tribe.xcworkspace -scheme tribe -configuration Release \
     python3 "$tooling/seal-ios-failure.py" "$app" archive "$openssl" "$code" || true
     exit "$code"
   }
+echo "Production iOS archive completed"
 python3 - "$work/ExportOptions.plist" <<'PY'
 from pathlib import Path
 from os import environ
@@ -68,21 +69,33 @@ xcodebuild -exportArchive -archivePath "$work/Tribe.xcarchive" -exportPath "$wor
     python3 "$tooling/seal-ios-failure.py" "$app" export "$openssl" "$code" || true
     exit "$code"
   }
+echo "Production iOS export completed"
+
+fail_validation() {
+  printf 'ios_failed_stage=ipa_validation ios_failure_class=%s\n' "$1"
+  exit 1
+}
+
 shopt -s nullglob
 packages=("$work/export/"*.ipa)
-test "${#packages[@]}" -eq 1
+test "${#packages[@]}" -eq 1 || fail_validation ipa_inventory
 binary="${packages[0]}"
-test -s "$binary"
+test -s "$binary" || fail_validation empty_ipa
 mkdir "$work/ipa-check"
-ditto -x -k "$binary" "$work/ipa-check"
+ditto -x -k "$binary" "$work/ipa-check" > "$work/ios-package.log" 2>&1 ||
+  fail_validation ipa_extract
 apps=("$work/ipa-check/Payload/"*.app)
-test "${#apps[@]}" -eq 1
+test "${#apps[@]}" -eq 1 || fail_validation app_inventory
 product="${apps[0]}"
 codesign --verify --strict --deep "$product" > "$work/ios-signature.log" 2>&1 ||
-  { echo "IPA signature validation failed"; exit 1; }
-security cms -D -i "$product/embedded.mobileprovision" > "$work/ipa-profile.plist" 2> "$work/ios-profile.log"
-codesign --display --extract-certificates "$work/ipa-cert-" "$product" > "$work/ios-cert.log" 2>&1
-python3 - "$product/Info.plist" "$work/ipa-profile.plist" "$work/ipa-cert-0" <<'PY'
+  fail_validation code_signature
+security cms -D -i "$product/embedded.mobileprovision" > "$work/ipa-profile.plist" 2> "$work/ios-profile.log" ||
+  fail_validation embedded_profile
+codesign --display --extract-certificates="$work/ipa-cert-" "$product" > "$work/ios-cert.log" 2>&1 ||
+  fail_validation signing_certificate_extraction
+test -s "$work/ipa-cert-0" || fail_validation signing_certificate_missing
+python3 - "$product/Info.plist" "$work/ipa-profile.plist" "$work/ipa-cert-0" > "$work/ios-validation.log" 2>&1 <<'PY' ||
+  fail_validation package_or_profile_metadata
 from datetime import datetime
 from os import environ
 from pathlib import Path
@@ -107,7 +120,9 @@ assert profile["ExpirationDate"] > datetime.utcnow()
 assert leaf in profile["DeveloperCertificates"]
 PY
 unset APPLE_TEAM_ID
-executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$product/Info.plist")"
-test "$(xcrun lipo -archs "$product/$executable")" = arm64
+executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$product/Info.plist" 2> "$work/ios-executable.log")" ||
+  fail_validation executable_name
+test "$(xcrun lipo -archs "$product/$executable" 2> "$work/ios-architecture.log")" = arm64 ||
+  fail_validation executable_architecture
 echo "App Store IPA identity com.bithyve.tribe 0.6.5 (308) verified with ARM64 executable"
 python3 "$tooling/stage.py" seal ios "$binary" "$openssl"
