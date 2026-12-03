@@ -1,0 +1,49 @@
+def qaPath = System.getenv("TRIBE_QA_RGB_MAVEN")
+if (!qaPath) {
+    throw new GradleException("Set TRIBE_QA_RGB_MAVEN to the isolated stable RGB Maven output.")
+}
+def qaRepo = new File(qaPath).canonicalFile
+def group = "local.tribe.qa"
+def artifact = "rgb-lib-android"
+def version = "0.3.0-beta.4-stable0111-qa"
+def metadata = new File(qaRepo, "local/tribe/qa/$artifact/$version/$artifact-${version}.pom")
+def binding = new File(metadata.parentFile, "$artifact-${version}.aar")
+if (!metadata.isFile() || !binding.isFile()) {
+    throw new GradleException("The isolated stable RGB AAR and POM are required.")
+}
+gradle.beforeProject { project ->
+    project.repositories.maven {
+        name = "tribePrivateRgbQa"
+        url = qaRepo.toURI()
+        content { includeModule(group, artifact) }
+    }
+    project.configurations.configureEach {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("io.github.orbis-1:rgb-lib-android:0.3.0-beta.5"))
+                .using(module("$group:$artifact:$version"))
+                .because("Use the isolated ARM64 stable RGB QA artifact")
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    if (app == null) {
+        throw new GradleException("Tribe app project not found")
+    }
+    app.tasks.register("verifyPrivateRgb") {
+        doLast {
+            def selected = app.configurations.productionReleaseRuntimeClasspath
+                .resolvedConfiguration.resolvedArtifacts.findAll { it.name == artifact }
+            if (selected.size() != 1 ||
+                selected[0].moduleVersion.id.group != group ||
+                selected[0].moduleVersion.id.version != version ||
+                !java.nio.file.Files.isSameFile(selected[0].file.toPath(), binding.toPath()) &&
+                !java.security.MessageDigest.isEqual(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(selected[0].file.bytes),
+                    java.security.MessageDigest.getInstance("SHA-256").digest(binding.bytes))) {
+                throw new GradleException("Production RGB AAR did not resolve to the pinned input")
+            }
+        }
+    }
+}
