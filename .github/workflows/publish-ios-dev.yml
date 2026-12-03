@@ -117,7 +117,7 @@ jobs:
           PYTHON
           }
 
-          bounded 25 xcrun simctl list -j > "$work/inventory.json" 2> "$work/inventory.log" || {
+          bounded 120 xcrun simctl list -j > "$work/inventory.json" 2> "$work/inventory.log" || {
             code=$?
             classify_simctl_failure inventory "$code" "$work/inventory.log"
             fail simulator_inventory
@@ -183,7 +183,7 @@ jobs:
           if [[ "$ownership" = borrowed ]]; then
             udid="$selected"
           else
-            udid="$(bounded 30 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            udid="$(bounded 90 xcrun simctl create "Tribe smoke ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
               com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
               com.apple.CoreSimulator.SimRuntime.iOS-26-4 2> "$work/create.log")" || {
                 code=$?
