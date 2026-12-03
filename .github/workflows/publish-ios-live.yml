@@ -22,6 +22,13 @@ jobs:
           const { createPrivateKey, sign } = require("node:crypto");
           const HOST = "https://api.appstoreconnect.apple.com";
           const BUNDLE_ID = "com.bithyve.tribe";
+          const STORE_VERSION = "0.6.5";
+          const VERSION_STATES = new Set([
+            "ACCEPTED", "DEVELOPER_REJECTED", "IN_REVIEW", "INVALID_BINARY", "METADATA_REJECTED",
+            "PENDING_APPLE_RELEASE", "PENDING_DEVELOPER_RELEASE", "PREPARE_FOR_SUBMISSION",
+            "PROCESSING_FOR_DISTRIBUTION", "READY_FOR_DISTRIBUTION", "READY_FOR_REVIEW", "REJECTED",
+            "REPLACED_WITH_NEW_VERSION", "WAITING_FOR_EXPORT_COMPLIANCE", "WAITING_FOR_REVIEW",
+          ]);
           const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
           const status = (stage, code) => console.log(`asc_${stage}_http=${code}`);
 
@@ -40,6 +47,28 @@ jobs:
               method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
               headers: { Authorization: `Bearer ${message}.${signature}` },
             });
+          }
+
+          async function relationship(resource, kind, request) {
+            let http = "unavailable";
+            try {
+              const response = await request(resource);
+              http = response.status;
+              if (http !== 200) {
+                await response.body?.cancel();
+                return { http, exists: "unknown" };
+              }
+              const { data } = await response.json();
+              if (kind === "appStoreReviewDetails") {
+                return { http, exists: data === null ? false : data?.type === kind ? true : "unknown" };
+              }
+              if (Array.isArray(data) && data.every((row) => row?.type === kind)) {
+                return { http, exists: data.length > 0 };
+              }
+              return { http, exists: "unknown" };
+            } catch {
+              return { http, exists: "unknown" };
+            }
           }
 
           async function check() {
@@ -107,7 +136,52 @@ jobs:
                 throw new Error();
               }
               console.log(`asc_build_308_visible=${data.length > 0}`);
-              return true;
+
+              stage = "store_version";
+              const request = (resource) => get(resource, key, keyId, issuer);
+              const versionResource = `/v1/apps/${exactRows[0].id}/appStoreVersions` +
+                `?filter[platform]=IOS&filter[versionString]=${STORE_VERSION}` +
+                "&fields[appStoreVersions]=platform,versionString,appVersionState&limit=2";
+              const versions = await request(versionResource);
+              status(stage, versions.status);
+              if (versions.status !== 200) {
+                await versions.body?.cancel();
+                return false;
+              }
+              const versionDocument = await versions.json();
+              if (!Array.isArray(versionDocument?.data)) throw new Error();
+              const exactVersions = versionDocument.data.filter((entry) =>
+                entry?.type === "appStoreVersions" && entry.attributes?.platform === "IOS" &&
+                entry.attributes?.versionString === STORE_VERSION);
+              const pageComplete = versionDocument.links?.next == null;
+              console.log(`asc_store_version_exact_count=${exactVersions.length}`);
+              console.log(`asc_store_version_page_complete=${pageComplete}`);
+              if (!pageComplete || exactVersions.length > 1) {
+                console.log("asc_store_version_state=AMBIGUOUS");
+                return false;
+              }
+              if (exactVersions.length === 0) {
+                console.log("asc_store_version_state=ABSENT");
+                return true;
+              }
+
+              const [version] = exactVersions;
+              const providedState = version.attributes.appVersionState;
+              const state = VERSION_STATES.has(providedState) ? providedState : "UNKNOWN";
+              console.log(`asc_store_version_state=${state}`);
+              if (typeof version.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(version.id)) {
+                throw new Error();
+              }
+              const relationshipPath = `/v1/appStoreVersions/${version.id}/relationships`;
+              const [review, locale] = await Promise.all([
+                relationship(`${relationshipPath}/appStoreReviewDetail`, "appStoreReviewDetails", request),
+                relationship(`${relationshipPath}/appStoreVersionLocalizations?limit=1`, "appStoreVersionLocalizations", request),
+              ]);
+              status("store_review_detail", review.http);
+              console.log(`asc_store_review_detail_exists=${review.exists}`);
+              status("store_localization", locale.http);
+              console.log(`asc_store_localization_exists=${locale.exists}`);
+              return state !== "UNKNOWN";
             } catch {
               console.error(`asc_${stage}_diagnostic_error`);
               return false;
