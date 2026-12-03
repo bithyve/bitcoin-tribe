@@ -23,7 +23,7 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$app/android/local.properties"
 (
   cd "$app/android"
   ./gradlew --no-daemon --console=plain --init-script "$tooling/use-private-rgb.gradle" \
-    :app:verifyPrivateRgb :app:bundleProductionRelease
+    -PreactNativeArchitectures=arm64-v8a :app:verifyPrivateRgb :app:bundleProductionRelease
 ) > "$work/android-build.log" 2>&1 || {
   code=$?
   echo "Production Android build failed"
@@ -48,6 +48,7 @@ printf '%s  %s\n' 378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c85
 java -jar "$jar" validate --bundle="$binary" > "$work/android-validate.log" 2>&1
 java -jar "$jar" dump manifest --bundle="$binary" > "$work/android-manifest.xml" 2> "$work/android-manifest.log"
 python3 - "$binary" "$work/android-manifest.xml" <<'PY'
+from collections import Counter
 from zipfile import ZipFile
 from xml.etree.ElementTree import parse
 import sys
@@ -59,8 +60,15 @@ assert manifest.attrib[native+"versionName"] == "0.6.5"
 assert manifest.attrib[native+"versionCode"] == "308"
 with ZipFile(sys.argv[1]) as bundle:
     libraries = [n for n in bundle.namelist() if n.startswith("base/lib/") and n.endswith(".so")]
-    assert "base/lib/arm64-v8a/librgblibuniffi.so" in libraries
-    assert {name.split("/")[2] for name in libraries} == {"arm64-v8a"}
+    counts = Counter(name.split("/")[2] for name in libraries)
+    known_abis = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64", "armeabi", "mips", "mips64", "riscv64")
+    for abi in known_abis:
+        if counts[abi]:
+            print(f"aab_native_libraries_{abi}={counts[abi]}")
+    unknown_count = sum(count for abi, count in counts.items() if abi not in known_abis)
+    print(f"aab_native_libraries_unknown={unknown_count}")
+    assert "base/lib/arm64-v8a/librgblibuniffi.so" in libraries, "AAB missing ARM64 RGB library"
+    assert set(counts) == {"arm64-v8a"}, "AAB contains libraries outside ARM64"
 PY
 echo "AAB identity com.bithyve.tribe 0.6.5 (308) verified with ARM64 RGB library"
 python3 "$tooling/stage.py" seal android "$binary" /usr/bin/openssl

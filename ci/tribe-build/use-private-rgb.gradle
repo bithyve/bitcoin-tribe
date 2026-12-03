@@ -24,6 +24,16 @@ gradle.beforeSettings { settings ->
         throw new GradleException("The isolated stable RGB AAR and POM are required.")
     }
     settings.gradle.beforeProject { project ->
+        if (project.path == ":app") {
+            project.pluginManager.withPlugin("com.android.application") {
+                project.extensions.getByName("androidComponents").finalizeDsl { dsl ->
+                    // APK splits do not restrict the ABIs packaged in an App Bundle.
+                    dsl.splits.abi.enable = false
+                    dsl.defaultConfig.ndk.abiFilters.clear()
+                    dsl.defaultConfig.ndk.abiFilters.add("arm64-v8a")
+                }
+            }
+        }
         project.repositories.maven {
             name = "tribePrivateRgbQa"
             url = qaRepo.toURI()
