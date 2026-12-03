@@ -7,6 +7,8 @@ app="$(cd "$1" && pwd)"
 work="$RUNNER_TEMP/tribe-release-work"
 export GRADLE_USER_HOME="$work/gradle"
 export TRIBE_QA_RGB_MAVEN="$work/maven"
+TRIBE_QA_ANDROID_ROOT="$(cd "$app/android" && pwd -P)"
+export TRIBE_QA_ANDROID_ROOT
 export ENVFILE=.env
 export LC_ALL=C
 export JAVA_TOOL_OPTIONS="-Duser.language=en -Duser.country=US"
