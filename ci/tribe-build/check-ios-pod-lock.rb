@@ -12,7 +12,16 @@ abort 'CocoaPods specification set changed' unless original_checksums.keys.sort 
 
 changed = original_checksums.keys.reject { |name| original_checksums[name] == generated_checksums[name] }
 externals = original.fetch('EXTERNAL SOURCES')
-outside = changed.reject do |name|
+# The AppAuth 2.0.0 registry spec added only its deprecated flag.
+# https://github.com/CocoaPods/Specs/blob/master/Specs/b/b/9/AppAuth/2.0.0/AppAuth.podspec.json
+reviewed_registry = {
+  'AppAuth' => %w[1c1a8afa7e12f2ec3a294d9882dfa5ab7d3cb063 3147509b510313b43ce49b34af43c5bded8d2ee7],
+}
+registry_changes = changed.select do |name|
+  reviewed_registry[name] == [original_checksums[name], generated_checksums[name]]
+end
+local_changes = changed - registry_changes
+outside = local_changes.reject do |name|
   external = externals.fetch(name, {})
   path = external[:path] || external[:podspec] || external[':path'] || external[':podspec']
   path.is_a?(String) && path.start_with?('../node_modules/', 'build/generated/', './build/generated/')
@@ -29,4 +38,5 @@ unless outside.empty?
   end
   abort 'CocoaPods checksum changed outside the pinned local sources'
 end
-puts "CocoaPods lock verified with #{changed.length} regenerated local specification checksums."
+puts "CocoaPods lock verified with #{local_changes.length} regenerated local specification checksums."
+puts "Reviewed CocoaPods registry metadata changes verified: #{registry_changes.sort.join(', ')}." unless registry_changes.empty?
