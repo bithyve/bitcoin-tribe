@@ -888,6 +888,12 @@ export default class Relay {
           appID,
         });
       } catch (err) {
+        if (
+          err.response?.status === 404 &&
+          err.response.data?.err === 'No backup found'
+        ) {
+          return { error: 'No backup found' };
+        }
         if (err.response) {
           throw new Error(err.response.data.err);
         }

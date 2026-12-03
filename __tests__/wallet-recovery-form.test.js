@@ -3,6 +3,7 @@ const { act, create } = require('react-test-renderer');
 const { entropyToMnemonic } = require('bip39');
 
 const mockRestore = jest.fn();
+const mockNavigate = jest.fn();
 
 jest.mock('react-native-paper', () => ({
   TextInput: 'SeedInput',
@@ -16,7 +17,9 @@ jest.mock('react-native-paper/lib/module/core/theming', () => ({
   useTheme: () => ({ colors: {} }),
 }));
 jest.mock('react-native-mmkv', () => ({ useMMKVBoolean: () => [false] }));
-jest.mock('@react-navigation/native', () => ({ useNavigation: () => ({}) }));
+jest.mock('@react-navigation/native', () => ({
+  useNavigation: () => ({ navigate: mockNavigate }),
+}));
 jest.mock('react-query', () => ({
   useMutation: () => ({
     mutateAsync: mockRestore,
@@ -60,12 +63,16 @@ jest.mock(
 );
 jest.mock('src/services/analytics', () => ({}));
 jest.mock('src/services/handler/apiHandler', () => ({ ApiHandler: {} }));
+jest.mock('src/services/rest/RestClient', () => ({ post: jest.fn() }));
 jest.mock('src/storage', () => ({ Keys: {} }));
 jest.mock('src/storage/secure-store', () => ({}));
-jest.mock('src/utils/config', () => ({}));
+jest.mock('src/utils/config', () => ({ RELAY: 'https://relay.example.test/api/v1' }));
 jest.mock('src/utils/encryption', () => ({}));
 
 const Toast = require('src/components/Toast');
+const { NavigationRoutes } = require('src/navigation/NavigationRoutes');
+const Relay = require('src/services/relay').default;
+const RestClient = require('src/services/rest/RestClient');
 const RecoveryForm =
   require('src/screens/onBoarding/components/EnterSeedContainer').default;
 
@@ -119,4 +126,44 @@ it('restores the accepted word when the last field blurs during selection', asyn
 
   expect(mockRestore).toHaveBeenCalledTimes(1);
   expect(mockRestore).toHaveBeenCalledWith(phrase);
+});
+
+async function submitUsingBackupLookup(response) {
+  const phrase = entropyToMnemonic('00112233445566778899aabbccddeeff');
+  RestClient.post.mockRejectedValueOnce({ response });
+  mockRestore.mockImplementationOnce(async () => {
+    const backup = await Relay.getBackup('disposable-wallet');
+    throw new Error(backup.error);
+  });
+  const fields = screen.root.findAllByType('SeedInput');
+  act(() => {
+    phrase.split(' ').forEach((word, index) => {
+      fields[index].props.onChangeText(word);
+    });
+  });
+  await submit();
+  return phrase;
+}
+
+it('opens manual Asset Backup import when Relay reports a missing backup with HTTP 404', async () => {
+  const mnemonic = await submitUsingBackupLookup({
+    status: 404,
+    data: { err: 'No backup found' },
+  });
+
+  expect(mockNavigate).toHaveBeenCalledTimes(1);
+  const [route, params] = mockNavigate.mock.calls[0];
+  expect(route).toBe(NavigationRoutes.IMPORTRGBBACKUP);
+  expect(params.mnemonic === mnemonic).toBe(true);
+  expect(Toast).not.toHaveBeenCalled();
+});
+
+it('keeps the recovery form open when Relay is unavailable', async () => {
+  await submitUsingBackupLookup({
+    status: 503,
+    data: { err: 'Backup service unavailable' },
+  });
+
+  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(Toast).toHaveBeenCalledWith('Error: Backup service unavailable', true);
 });
