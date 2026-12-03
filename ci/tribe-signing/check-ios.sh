@@ -4,6 +4,7 @@ set +x
 umask 077
 tooling="$(cd "$(dirname "$0")" && pwd)"
 cd "$tooling"
+export BUNDLE_GEMFILE="$tooling/Gemfile"
 test -n "$MATCH_GIT_URL"
 test -n "$MATCH_PASSWORD"
 test -n "$APPLE_TEAM_ID"

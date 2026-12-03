@@ -23,7 +23,7 @@ jobs:
       - name: Configure Ruby for locked Fastlane
         uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
-          ruby-version: '3.2'
+          ruby-version: '3.3.14'
           working-directory: ci/tribe-signing
           bundler-cache: false
 
@@ -32,6 +32,7 @@ jobs:
         working-directory: ci/tribe-signing
         run: |
           umask 077
+          export BUNDLE_GEMFILE="$PWD/Gemfile"
           export BUNDLE_PATH="$RUNNER_TEMP/tribe-signing-bundle"
           export BUNDLE_APP_CONFIG="$RUNNER_TEMP/tribe-signing-bundle-config"
           sudo xcode-select --switch /Applications/Xcode_26.0.1.app/Contents/Developer
@@ -44,7 +45,7 @@ jobs:
             python3 diagnose-bundler.py "$log" Gemfile.lock
             exit 1
           fi
-          bundle exec ruby -e 'version = Gem::Specification.find_by_name("fastlane").version.to_s; abort unless version == "2.229.1"; puts "ios_locked_fastlane=#{version}"'
+          bundle exec ruby -e 'version = Gem::Specification.find_by_name("fastlane").version.to_s; abort unless version == "2.229.1" && Gem::Specification.find_by_name("CFPropertyList").version.to_s == "3.0.8"; puts "ios_locked_fastlane=#{version}"'
 
       - name: Check exact Match asset access and distribution identity
         shell: bash
