@@ -37,7 +37,12 @@ unset MATCH_GIT_URL MATCH_PASSWORD MATCH_KEYCHAIN_PASSWORD KEYCHAIN_PASSWORD
 xcodebuild -workspace tribe.xcworkspace -scheme tribe -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/Tribe.xcarchive" \
   -derivedDataPath "$work/xcode-build" archive > "$work/ios-archive.log" 2>&1 ||
-  { python3 "$tooling/diagnose-ios.py" archive "$work/ios-archive.log"; exit 1; }
+  {
+    code=$?
+    python3 "$tooling/diagnose-ios.py" archive "$work/ios-archive.log"
+    python3 "$tooling/seal-ios-failure.py" "$app" archive "$openssl" "$code" || true
+    exit "$code"
+  }
 python3 - "$work/ExportOptions.plist" <<'PY'
 from pathlib import Path
 from os import environ
@@ -57,7 +62,12 @@ Path(argv[1]).write_bytes(plistlib.dumps({
 PY
 xcodebuild -exportArchive -archivePath "$work/Tribe.xcarchive" -exportPath "$work/export" \
   -exportOptionsPlist "$work/ExportOptions.plist" > "$work/ios-export.log" 2>&1 ||
-  { python3 "$tooling/diagnose-ios.py" export "$work/ios-export.log"; exit 1; }
+  {
+    code=$?
+    python3 "$tooling/diagnose-ios.py" export "$work/ios-export.log"
+    python3 "$tooling/seal-ios-failure.py" "$app" export "$openssl" "$code" || true
+    exit "$code"
+  }
 shopt -s nullglob
 packages=("$work/export/"*.ipa)
 test "${#packages[@]}" -eq 1
