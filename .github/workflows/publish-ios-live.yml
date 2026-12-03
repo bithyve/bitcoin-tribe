@@ -73,17 +73,26 @@ jobs:
                 await apps.body?.cancel();
                 return false;
               }
-              const { data: matches } = await apps.json();
-              if (!Array.isArray(matches) || matches.length !== 1 ||
-                  matches[0].type !== "apps" || matches[0].attributes?.bundleId !== BUNDLE_ID ||
-                  !/^[A-Za-z0-9_-]+$/.test(matches[0].id || "")) {
-                console.error("asc_app_exact_match=false");
-                return false;
-              }
-              console.log("asc_app_exact_match=true");
+              const document = await apps.json();
+              const matches = document?.data;
+              const isArray = Array.isArray(matches);
+              console.log(`asc_app_data_array=${isArray}`);
+              const rows = isArray ? matches : [];
+              const appsCount = rows.filter((row) => row?.type === "apps").length;
+              const bundleFields = rows.filter((row) => typeof row?.attributes?.bundleId === "string").length;
+              const exactBundles = rows.filter((row) => row?.attributes?.bundleId === BUNDLE_ID).length;
+              const exactRows = rows.filter((row) => row?.type === "apps" &&
+                row.attributes?.bundleId === BUNDLE_ID && typeof row.id === "string" &&
+                /^[A-Za-z0-9_-]+$/.test(row.id));
+              console.log(`asc_app_records=${rows.length}`);
+              console.log(`asc_app_type_apps_records=${appsCount}`);
+              console.log(`asc_app_bundle_id_fields=${bundleFields}`);
+              console.log(`asc_app_exact_bundle_id_records=${exactBundles}`);
+              console.log(`asc_app_exact_match=${rows.length === 1 && exactRows.length === 1}`);
+              if (rows.length !== 1 || exactRows.length !== 1) return false;
 
               stage = "build_308";
-              const buildsResource = `/v1/builds?filter[app]=${matches[0].id}` +
+              const buildsResource = `/v1/builds?filter[app]=${exactRows[0].id}` +
                 "&filter[version]=308&filter[preReleaseVersion.version]=0.6.5" +
                 "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version&limit=2";
               const builds = await get(buildsResource, key, keyId, issuer);
