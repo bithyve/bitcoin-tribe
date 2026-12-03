@@ -88,6 +88,10 @@ jobs:
           ) > "$work/cocoapods.log" 2>&1 ||
             { echo "iOS locked CocoaPods preparation failed"; exit 1; }
 
+      - name: Apply the pinned fmt Apple Clang compatibility check
+        shell: bash
+        run: python3 qa-tools/ci/tribe-build/prepare-ios-fmt.py app/ios/Pods
+
       - name: Sign verify and encrypt the locally exported IPA
         shell: bash
         env:
