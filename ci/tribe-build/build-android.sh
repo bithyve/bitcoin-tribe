@@ -22,7 +22,13 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$app/android/local.properties"
   cd "$app/android"
   ./gradlew --no-daemon --console=plain --init-script "$tooling/use-private-rgb.gradle" \
     :app:verifyPrivateRgb :app:bundleProductionRelease
-) > "$work/android-build.log" 2>&1 || { echo "Production Android build failed"; exit 1; }
+) > "$work/android-build.log" 2>&1 || {
+  code=$?
+  echo "Production Android build failed"
+  python3 "$tooling/diagnose-gradle.py" "$work/android-build.log"
+  printf 'android_gradle_exit=%s\n' "$code"
+  exit "$code"
+}
 binary="$app/android/app/build/outputs/bundle/productionRelease/app-production-release.aab"
 test -s "$binary"
 jarsigner -verify "$binary" > "$work/android-signature.log" 2>&1 || { echo "AAB signature validation failed"; exit 1; }
