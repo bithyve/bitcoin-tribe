@@ -1,9 +1,9 @@
 {
   "app_commit": "688c3316717dc58b0b39e5c26b838e9393f33d37",
   "sdk_commit": "01e66361934a2ae55f54f82cfd95dea09627d00d",
-  "native_env_commit": "beae5d663b6cc369132f4eb48a75cfb49628df3e",
-  "native_prefix": "native-sdk/0.6.5-308-stable-rgb-android",
-  "native_manifest_sha256": "bd17d1d17f2257005b0e861cfe7bfc600819eeb4bac7ff78f519345908faefd0",
+  "native_env_commit": "034bcc1443735210545412ab031041665977483f",
+  "native_prefix": "native-sdk/0.6.5-308-stable-rgb",
+  "native_manifest_sha256": "bd6f1f77e1b595488ebe3661b04bbaa410c90fefea3eb5676477d5fe63ebb624",
   "config_env_commit": "2ccca931665f452abacb2f286446617a25c6f31e",
   "config_env_sha256": "85dc6d3286d627c256b19ba04f69569dea5c8c194d8c3da50aa55bc479d44fb9",
   "recipient_sha256": "8e5160c2816a4820e9e9d831bf41a824c920fee6a1400189f7448730bdae0e4b",
