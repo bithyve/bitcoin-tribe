@@ -204,6 +204,12 @@
     "supportLearnMoreContent3": "リレーベースのバックアップにより、資産の回復と安全な管理が保証されます。",
     "supportLearnMoreContent4": "サポートモードで強化されたセキュリティと使いやすさをお楽しみください。",
     "backupFileNotFound": "RGBアセットファイルが見つかりませんでした。携帯電話からファイルをアップロードしてください。",
+    "chooseRecoveryMethod": "RGB アセットを復元するにはアセットバックアップファイルを選択してください。リカバリーフレーズで続行することもできます。",
+    "recoverWithPhraseOnly": "フレーズのみで復元",
+    "recoverWithPhraseOnlyInfo": "ビットコインウォレットを復元します。RGB アセットとその送受信履歴を復元するには、アセットバックアップファイルが必要です。",
+    "walletRecoveryAlreadySetUp": "このデバイスにはすでにウォレットが設定されています。",
+    "walletRecoveryFailed": "ビットコインウォレットを復元できませんでした。もう一度お試しください。",
+    "bitcoinWalletRecovered": "ビットコインウォレットを復元しました。",
     "termsText": "続行すると、ガイドラインを受け入れたことになります。"
   },
   "home": {

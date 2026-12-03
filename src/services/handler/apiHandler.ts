@@ -206,6 +206,7 @@ export class ApiHandler {
     rgbNodeInfo,
     authToken,
     restoredWalletImage,
+    requireBitcoinWallet = false,
   }: {
     appName: string;
     pinMethod: PinMethod;
@@ -217,6 +218,7 @@ export class ApiHandler {
     rgbNodeInfo?: NodeInfo;
     authToken: string;
     restoredWalletImage?: string;
+    requireBitcoinWallet?: boolean;
   }) {
     Storage.set(Keys.SETUPAPP, true);
     Storage.set(Keys.PIN_METHOD, pinMethod);
@@ -307,7 +309,13 @@ export class ApiHandler {
           };
           const created = dbManager.createObject(RealmSchema.TribeApp, newAPP);
           if (created) {
-            await ApiHandler.createNewWallet({});
+            const wallet = await ApiHandler.createNewWallet({});
+            if (
+              requireBitcoinWallet &&
+              (!wallet || !dbManager.getObjectById(RealmSchema.Wallet, wallet.id))
+            ) {
+              throw new Error('Bitcoin wallet was not persisted');
+            }
             const keys = await restoreKeys(
               ApiHandler.getBitcoinNetwork(),
               primaryMnemonic,

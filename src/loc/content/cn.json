@@ -204,6 +204,12 @@
     "supportLearnMoreContent3": "基于中继的备份确保资产恢复和安全管理。",
     "supportLearnMoreContent4": "在支持模式下，享受增强安全性的用户友好体验。",
     "backupFileNotFound": "我们找不到您的 RGB 资产文件。请从您的手机上传该文件。",
+    "chooseRecoveryMethod": "请选择资产备份文件来恢复 RGB 资产，或使用助记词继续。",
+    "recoverWithPhraseOnly": "仅使用助记词恢复",
+    "recoverWithPhraseOnlyInfo": "这将恢复您的比特币钱包。要恢复 RGB 资产及其转账记录，您需要资产备份文件。",
+    "walletRecoveryAlreadySetUp": "此设备上已设置钱包。",
+    "walletRecoveryFailed": "无法恢复您的比特币钱包。请重试。",
+    "bitcoinWalletRecovered": "比特币钱包已恢复。",
     "termsText": "继续操作即表示您接受 "
   },
   "home": {

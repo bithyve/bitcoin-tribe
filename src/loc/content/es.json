@@ -204,6 +204,12 @@
     "supportLearnMoreContent3": "Las copias de seguridad basadas en relé garantizan la recuperación de activos y una gestión segura.",
     "supportLearnMoreContent4": "Disfruta de una experiencia fácil de usar con mayor seguridad en el modo compatible.",
     "backupFileNotFound": "No pudimos encontrar tu archivo de activos RGB. Por favor, súbelo desde tu teléfono.",
+    "chooseRecoveryMethod": "Selecciona un archivo de copia de seguridad de activos para recuperar tus activos RGB o continúa con tu frase de recuperación.",
+    "recoverWithPhraseOnly": "Recuperar solo con la frase",
+    "recoverWithPhraseOnlyInfo": "Esto recupera tu billetera de Bitcoin. Necesitarás un archivo de copia de seguridad de activos para recuperar tus activos RGB y su historial de transferencias.",
+    "walletRecoveryAlreadySetUp": "Ya hay una billetera configurada en este dispositivo.",
+    "walletRecoveryFailed": "No se pudo recuperar tu billetera de Bitcoin. Inténtalo de nuevo.",
+    "bitcoinWalletRecovered": "Billetera de Bitcoin recuperada.",
     "termsText": "Al continuar, usted acepta las "
   },
   "home": {

@@ -204,6 +204,12 @@
     "supportLearnMoreContent3": "Relay-based backups ensure asset recovery and secure management.",
     "supportLearnMoreContent4": "Enjoy a user-friendly experience with enhanced security in Supported Mode.",
     "backupFileNotFound": "We couldn’t find your RGB Asset file. Please upload the file from your phone.",
+    "chooseRecoveryMethod": "Choose an Asset Backup file to recover your RGB assets, or continue with your recovery phrase.",
+    "recoverWithPhraseOnly": "Recover with phrase only",
+    "recoverWithPhraseOnlyInfo": "This recovers your Bitcoin wallet. You’ll need an Asset Backup file to recover RGB assets and their transfer history.",
+    "walletRecoveryAlreadySetUp": "A wallet is already set up on this device.",
+    "walletRecoveryFailed": "Could not recover your Bitcoin wallet. Please try again.",
+    "bitcoinWalletRecovered": "Bitcoin wallet recovered.",
     "termsText": "By proceeding you accept the "
   },
   "home": {

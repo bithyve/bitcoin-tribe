@@ -45,6 +45,7 @@ export type AppStackParams = {
   [NavigationRoutes.RGBCREATEUTXO]: undefined;
   [NavigationRoutes.BACKUPPHRASESETTING]: undefined;
   [NavigationRoutes.ENTERSEEDSCREEN]: undefined;
+  [NavigationRoutes.IMPORTRGBBACKUP]: { mnemonic: string };
   [NavigationRoutes.LOGIN]: undefined;
   [NavigationRoutes.SELECTASSETTOSEND]: undefined;
   [NavigationRoutes.ONBOARDINGSCREEN]: undefined;
