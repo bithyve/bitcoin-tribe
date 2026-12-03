@@ -88,8 +88,8 @@ jobs:
               console.log(`asc_app_type_apps_records=${appsCount}`);
               console.log(`asc_app_bundle_id_fields=${bundleFields}`);
               console.log(`asc_app_exact_bundle_id_records=${exactBundles}`);
-              console.log(`asc_app_exact_match=${rows.length === 1 && exactRows.length === 1}`);
-              if (rows.length !== 1 || exactRows.length !== 1) return false;
+              console.log(`asc_app_exact_match=${exactRows.length === 1}`);
+              if (exactRows.length !== 1) return false;
 
               stage = "build_308";
               const buildsResource = `/v1/builds?filter[app]=${exactRows[0].id}` +
