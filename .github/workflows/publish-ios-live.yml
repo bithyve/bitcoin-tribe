@@ -46,14 +46,29 @@ jobs:
           working-directory: qa-tools/ci/tribe-build
           bundler-cache: false
 
-      - name: Select Xcode 26 and prepare frozen JS and Ruby dependencies
+      - name: Verify Xcode 26.4.1 and the generic iOS archive destination
         shell: bash
         run: |
           umask 077
-          sudo xcode-select --switch /Applications/Xcode_26.0.1.app/Contents/Developer
-          xcodebuild -version | grep -Fx 'Xcode 26.0.1'
           work="$RUNNER_TEMP/tribe-release-work"
           mkdir "$work"
+          sudo xcode-select --switch /Applications/Xcode_26.4.1.app/Contents/Developer
+          test "$(xcodebuild -version)" = $'Xcode 26.4.1\nBuild version 17E202'
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.4
+          if ! xcodebuild -workspace app/ios/tribe.xcworkspace -scheme tribe \
+            -configuration Release -showdestinations > "$work/ios-destinations.log" 2>&1 ||
+            ! grep -Eq 'id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device[[:space:]]*}' "$work/ios-destinations.log"; then
+            python3 qa-tools/ci/tribe-build/diagnose-ios.py archive "$work/ios-destinations.log"
+            echo 'The pinned Xcode does not have an eligible generic iOS archive destination.'
+            exit 1
+          fi
+          echo 'Xcode 26.4.1 (17E202), iPhoneOS SDK 26.4, and the generic iOS archive destination verified.'
+
+      - name: Prepare frozen JS and Ruby dependencies
+        shell: bash
+        run: |
+          umask 077
+          work="$RUNNER_TEMP/tribe-release-work"
           python3 qa-tools/ci/tribe-build/stage.py verify-source app
           python3 qa-tools/ci/tribe-build/stage.py dependencies app > "$work/yarn.log" 2>&1 ||
             { echo "iOS JS dependency preparation failed"; exit 1; }

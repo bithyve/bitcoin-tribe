@@ -28,6 +28,7 @@ PODS = {
     "pod_dependency_download": r"error installing|error downloading|failed to download|cdn: trunk url couldn't be downloaded",
 }
 XCODE = {
+    "ios_device_platform": r"ios \d+(?:\.\d+)+ is not installed|unable to find a destination matching the provided destination specifier",
     "signing": r"requires a provisioning profile|no profiles for .* were found|no signing certificate|code.?sign.*(?:failed|error)|doesn't include signing certificate|provisioning profile.*doesn't match",
     "fmt_consteval": r"(?:call to consteval function|immediate function).*basic_format_string|format-inl\.h.*error.*consteval",
     "native_link": r"undefined symbols for architecture|symbol\(s\) not found|linker command failed|building for .* but linking in|library not found for",
