@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+
 def appRoot = System.getenv("TRIBE_QA_ANDROID_ROOT")
 
 gradle.beforeSettings { settings ->
@@ -41,15 +45,18 @@ gradle.beforeSettings { settings ->
         }
         app.tasks.register("verifyPrivateRgb") {
             doLast {
-                def selected = app.configurations.productionReleaseRuntimeClasspath
-                    .resolvedConfiguration.resolvedArtifacts.findAll { it.name == artifact }
-                if (selected.size() != 1 ||
-                    selected[0].moduleVersion.id.group != group ||
-                    selected[0].moduleVersion.id.version != version ||
-                    !java.nio.file.Files.isSameFile(selected[0].file.toPath(), binding.toPath()) &&
-                    !java.security.MessageDigest.isEqual(
-                        java.security.MessageDigest.getInstance("SHA-256").digest(selected[0].file.bytes),
-                        java.security.MessageDigest.getInstance("SHA-256").digest(binding.bytes))) {
+                def selected = app.configurations.productionReleaseRuntimeClasspath.incoming.artifactView { view ->
+                    view.componentFilter { component ->
+                        component instanceof ModuleComponentIdentifier &&
+                            component.group == group && component.module == artifact && component.version == version
+                    }
+                    view.attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
+                }.artifacts.artifacts
+                if (selected.size() != 1) {
+                    throw new GradleException("Production RGB AAR did not resolve to exactly one pinned input")
+                }
+                def aar = selected.iterator().next().file
+                if (!aar.name.endsWith(".aar") || Files.mismatch(aar.toPath(), binding.toPath()) != -1) {
                     throw new GradleException("Production RGB AAR did not resolve to the pinned input")
                 }
             }
