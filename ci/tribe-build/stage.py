@@ -135,23 +135,38 @@ def android_credentials():
         for field, value in signing.items():
             output.write(f"android.injected.signing.{field}={java_property(value)}\n")
 
+    apk_credentials = WORK / "android-apk-signing"
+    apk_credentials.mkdir(mode=0o700)
+    for name in ("store.password", "key.alias", "key.password"):
+        with (apk_credentials / name).open("x", encoding="utf-8") as output:
+            output.write(signing[name])
 
-def seal(platform, binary, openssl):
+
+def seal(platform, binary, openssl, *, source_aab_sha256=None):
     value = config()
-    require(platform in {"android", "ios"} and binary.is_file())
-    name = "tribe-308.aab" if platform == "android" else "tribe-308.ipa"
+    names = {"android": "tribe-308.aab", "android-apk": "tribe-308-arm64.apk", "ios": "tribe-308.ipa"}
+    require(platform in names and binary.is_file())
+    is_apk = platform == "android-apk"
+    require(is_apk == (source_aab_sha256 is not None))
+    name = names[platform]
     digest, size = hash_file(binary)
-    attestation = WORK / "artifact.json"
-    attestation.write_text(json.dumps({
+    details = {
         "platform": platform, "name": name, "size": size, "sha256": digest,
         "app_commit": value["app_commit"], "sdk_commit": value["sdk_commit"],
         "native_manifest_sha256": value["native_manifest_sha256"],
         "package": "com.bithyve.tribe", "version": "0.6.5", "build": 308,
-    }, sort_keys=True) + "\n")
-    plain = WORK / "sealed-input.tar"
+    }
+    if is_apk:
+        pin(source_aab_sha256)
+        details.update(abi="arm64-v8a", aab_sha256=source_aab_sha256,
+                       signer_sha256=value["android_upload_cert_sha256"])
+    suffix = "-android-apk" if is_apk else ""
+    attestation = WORK / f"artifact{suffix}.json"
+    attestation.write_text(json.dumps(details, sort_keys=True) + "\n")
+    plain = WORK / f"sealed-input{suffix}.tar"
     with tarfile.open(plain, "x") as archive:
         archive.add(binary, arcname=name, recursive=False)
-        archive.add(attestation, arcname=attestation.name, recursive=False)
+        archive.add(attestation, arcname="artifact.json", recursive=False)
     out = Path(os.environ["RUNNER_TEMP"]) / f"tribe-308-{platform}.tar.cms"
     subprocess.run([openssl, "cms", "-encrypt", "-binary", "-aes-256-gcm", "-stream", "-outform", "DER",
                     "-in", str(plain), "-out", str(out), "-recip", str(TOOLS / "recipient.pem"),

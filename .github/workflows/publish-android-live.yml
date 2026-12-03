@@ -1,4 +1,4 @@
-name: QA only - Sign the exact Tribe production AAB
+name: QA only - Sign the exact Tribe production AAB and companion APK
 
 'on':
   workflow_dispatch:
@@ -76,6 +76,19 @@ jobs:
         with:
           name: tribe-308-android-encrypted
           path: ${{ runner.temp }}/tribe-308-android.tar.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Build verify and encrypt the companion ARM64 universal APK
+        shell: bash
+        run: python3 qa-tools/ci/tribe-build/build-android-apk.py app
+
+      - name: Transfer encrypted companion APK only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tribe-308-android-apk-encrypted
+          path: ${{ runner.temp }}/tribe-308-android-apk.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
