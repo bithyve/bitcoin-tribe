@@ -98,10 +98,13 @@ const ImportRgbBackup = () => {
         return;
       }
 
+      const filePath = copy.localUri.startsWith('file://')
+        ? decodeURIComponent(copy.localUri.slice('file://'.length))
+        : copy.localUri;
       setVisibleLoader(true);
       mutate({
         mnemonic: route.params.mnemonic,
-        filePath: copy.localUri.replace(/^file:\/\//, ''),
+        filePath,
       });
     } catch (pickerError) {
       if (
