@@ -2,12 +2,14 @@ name: iOS simulator capability smoke
 
 on:
   workflow_dispatch:
+  push:
+    branches: [qa/tribe-simulator-smoke-308]
 
 permissions: {}
 
 jobs:
   simulator:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-simulator-smoke-308' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-simulator-smoke-308' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: macos-26
     timeout-minutes: 12
     steps:
@@ -72,11 +74,11 @@ jobs:
           test "$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" = 26.4 || fail simulator_sdk
           echo 'ios_simulator_toolchain=pass'
 
-          maestro_sha='54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7'
+          maestro_sha='ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff'
           curl --fail --silent --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 12 --max-time 120 --retry 1 --retry-max-time 130 \
             --output "$work/maestro.zip" \
-            'https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.12.1/maestro.zip' || fail maestro_download
+            'https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.13.0/maestro.zip' || fail maestro_download
           actual_sha="$(shasum -a 256 "$work/maestro.zip" | cut -d ' ' -f 1)"
           test "$actual_sha" = "$maestro_sha" || fail maestro_checksum
           unzip -q "$work/maestro.zip" -d "$work" >/dev/null 2>&1 || fail maestro_unpack
