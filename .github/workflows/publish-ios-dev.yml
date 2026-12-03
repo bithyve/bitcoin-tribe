@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 12
     steps:
-      - name: Boot a temporary iPhone 17 and verify Apple Settings through Maestro
+      - name: Boot a temporary iPhone 17 and verify Apple Settings through XCTest
         shell: bash
         run: |
           set -euo pipefail
@@ -21,6 +21,7 @@ jobs:
           work="$(mktemp -d "$RUNNER_TEMP/tribe-simulator-smoke.XXXXXXXX")"
           udid=
           ownership=
+          boot_requested=false
           uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
 
           bounded() {
@@ -47,7 +48,7 @@ jobs:
             status=$?
             trap - EXIT
             if [[ "$udid" =~ $uuid_pattern ]]; then
-              if [[ "$ownership" = borrowed ]]; then
+              if [[ "$ownership" = borrowed && "$boot_requested" = true ]]; then
                 if bounded 25 xcrun simctl shutdown "$udid" >/dev/null 2>&1; then
                   echo 'ios_simulator_cleanup=pass action=shutdown_only'
                 else
@@ -77,23 +78,27 @@ jobs:
           }
 
           export DEVELOPER_DIR=/Applications/Xcode_26.4.1.app/Contents/Developer
-          export JAVA_HOME="${JAVA_HOME_21_arm64:?Runner JDK 21 is unavailable}"
-          export MAESTRO_CLI_NO_ANALYTICS=1
           test "$(uname -m)" = arm64 || fail runner_architecture
           test "$(xcodebuild -version 2>/dev/null)" = $'Xcode 26.4.1\nBuild version 17E202' || fail xcode_version
           test "$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" = 26.4 || fail simulator_sdk
           echo 'ios_simulator_toolchain=pass'
 
-          maestro_sha='ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff'
-          curl --fail --silent --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 12 --max-time 120 --retry 1 --retry-max-time 130 \
-            --output "$work/maestro.zip" \
-            'https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.13.0/maestro.zip' || fail maestro_download
-          actual_sha="$(shasum -a 256 "$work/maestro.zip" | cut -d ' ' -f 1)"
-          test "$actual_sha" = "$maestro_sha" || fail maestro_checksum
-          unzip -q "$work/maestro.zip" -d "$work" >/dev/null 2>&1 || fail maestro_unpack
-          maestro="$work/maestro/bin/maestro"
-          test -x "$maestro" || fail maestro_executable
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || fail source_revision
+          # The child Bash expands its positional arguments.
+          # shellcheck disable=SC2016
+          bounded 65 bash -euo pipefail -c '
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+            git init -q "$1"
+            git -C "$1" remote add origin https://github.com/bithyve/bitcoin-tribe.git
+            git -C "$1" config remote.origin.promisor true
+            git -C "$1" config remote.origin.partialclonefilter blob:none
+            git -C "$1" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$2"
+            test "$(git -C "$1" rev-parse FETCH_HEAD)" = "$2"
+            git -C "$1" sparse-checkout set --no-cone "/ci/ios-settings-smoke/"
+            git -C "$1" checkout --quiet --detach "$2"
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+          ' settings-checkout "$work/source" "$GITHUB_SHA" > "$work/checkout.log" 2>&1 || fail source_checkout
+          printf 'ios_simulator_source=pass sha=%s\n' "$GITHUB_SHA"
 
           classify_simctl_failure() {
             python3 - "$@" <<'PYTHON'
@@ -204,18 +209,43 @@ jobs:
           fi
           [[ "$udid" =~ $uuid_pattern ]] || fail simulator_identifier
           printf 'ios_simulator_device=%s\n' "$ownership"
+
+          project="$work/source/ci/ios-settings-smoke/SettingsSmoke.xcodeproj"
+          destination="platform=iOS Simulator,id=$udid"
+          bounded 120 xcodebuild build-for-testing -project "$project" -scheme SettingsSmoke \
+            -configuration Debug -sdk iphonesimulator -destination "$destination" \
+            -destination-timeout 25 -derivedDataPath "$work/derived" -jobs 1 \
+            > "$work/xcui-build.log" 2>&1 || fail xcui_build
+          echo 'ios_simulator_xcui_build=pass'
+
+          boot_requested=true
           bounded 25 xcrun simctl boot "$udid" > "$work/boot.log" 2>&1 || fail simulator_boot
           bounded 170 xcrun simctl bootstatus "$udid" -b >> "$work/boot.log" 2>&1 || fail simulator_bootstatus
           echo 'ios_simulator_boot=pass'
 
-          cat > "$work/settings.yaml" <<'FLOW'
-          appId: com.apple.Preferences
-          ---
-          - launchApp
-          - extendedWaitUntil:
-              visible: '^(Airplane Mode|General)$'
-              timeout: 20000
-          FLOW
-          bounded 150 "$maestro" --no-ansi --device "$udid" test \
-            --debug-output "$work/maestro-debug" "$work/settings.yaml" > "$work/maestro.log" 2>&1 || fail maestro_settings
+          bounded 150 xcodebuild test-without-building -project "$project" -scheme SettingsSmoke \
+            -configuration Debug -sdk iphonesimulator -destination "$destination" \
+            -destination-timeout 25 -derivedDataPath "$work/derived" -parallel-testing-enabled NO \
+            -testLanguage en -testRegion US -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
+            -only-testing:SettingsSmokeUITests/SettingsVisibilityTests/testSettingsIsVisible \
+            -resultBundlePath "$work/SettingsSmoke.xcresult" > "$work/xcui-test.log" 2>&1 || {
+              code=$?
+              started=false
+              if grep -Eq 'Test Case .*testSettingsIsVisible.* started' "$work/xcui-test.log"; then started=true; fi
+              printf 'ios_simulator_xcui_error exit=%s case_started=%s\n' "$code" "$started"
+              fail xcui_settings
+            }
+          bounded 15 xcrun xcresulttool get test-results summary --path "$work/SettingsSmoke.xcresult" \
+            > "$work/xcui-summary.json" 2> "$work/xcui-summary.log" || fail xcui_summary
+          python3 - "$work/xcui-summary.json" 2> "$work/xcui-count.log" <<'PYSUMMARY' || fail xcui_count
+          import json
+          from pathlib import Path
+          import sys
+
+          summary = json.loads(Path(sys.argv[1]).read_bytes())
+          if summary.get('totalTestCount') != 1 or summary.get('passedTests') != 1:
+              raise SystemExit(1)
+          PYSUMMARY
+          echo 'ios_simulator_xcui_settings=pass passed_tests=1'
           echo 'ios_simulator_smoke=pass'
