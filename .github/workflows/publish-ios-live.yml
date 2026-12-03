@@ -77,8 +77,15 @@ jobs:
         run: |
           umask 077
           export ENVFILE=.env
-          test "$(pod --version)" = 1.16.2
-          pod install --deployment > "$RUNNER_TEMP/tribe-release-work/cocoapods.log" 2>&1 ||
+          work="$RUNNER_TEMP/tribe-release-work"
+          export BUNDLE_GEMFILE="$GITHUB_WORKSPACE/qa-tools/ci/tribe-build/Gemfile.cocoapods"
+          export BUNDLE_FROZEN=true
+          export BUNDLE_PATH="$work/cocoapods-bundler"
+          (
+            bundle install --jobs 2 --retry 2 &&
+              test "$(bundle exec pod --version)" = 1.16.2 &&
+              bundle exec pod install --deployment
+          ) > "$work/cocoapods.log" 2>&1 ||
             { echo "iOS locked CocoaPods preparation failed"; exit 1; }
 
       - name: Sign verify and encrypt the locally exported IPA
