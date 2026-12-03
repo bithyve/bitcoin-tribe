@@ -50,8 +50,7 @@ jobs:
         run: |
           umask 077
           mkdir "$RUNNER_TEMP/tribe-release-work"
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006'             > "$RUNNER_TEMP/tribe-release-work/sdk-install.log" 2>&1 ||
-            { echo "Android SDK preparation failed"; exit 1; }
+          bash qa-tools/ci/tribe-build/prepare-android-sdk.sh "$RUNNER_TEMP/tribe-release-work/sdk-install.log"
           python3 qa-tools/ci/tribe-build/stage.py verify-source app
           python3 qa-tools/ci/tribe-build/stage.py dependencies app             > "$RUNNER_TEMP/tribe-release-work/yarn.log" 2>&1 ||
             { echo "Android JS dependency preparation failed"; exit 1; }
