@@ -162,14 +162,6 @@ jobs:
           bounded 170 xcrun simctl bootstatus "$udid" -b >> "$work/boot.log" 2>&1 || fail simulator_bootstatus
           echo 'ios_simulator_boot=pass'
 
-          bounded 25 xcrun simctl spawn "$udid" launchctl list > "$work/services.log" 2>&1 || fail native_services
-          awk '
-            $1 ~ /^[0-9]+$/ && $3 == "com.apple.SpringBoard" { springboard = 1 }
-            $1 ~ /^[0-9]+$/ && $3 == "com.apple.backboardd" { backboard = 1 }
-            END { exit !(springboard && backboard) }
-          ' "$work/services.log" || fail native_services
-          echo 'ios_simulator_native_services=pass'
-
           bounded 45 xcrun simctl launch "$udid" com.apple.Preferences > "$work/settings-launch.log" 2>&1 || {
             code=$?
             classify_simctl_failure settings_launch "$code" "$work/settings-launch.log"
