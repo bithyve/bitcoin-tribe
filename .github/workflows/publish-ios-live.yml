@@ -1,92 +1,42 @@
-name: QA only - Read Tribe iOS build 309 and distribution credentials
+name: Prepare the exact Tribe iOS 309 provisioning profile
 
 'on':
   push:
-    branches: [qa/tribe-signing-credentials-309]
+    branches: [qa/tribe-exact-profile-309]
 
 permissions:
   contents: read
 
+concurrency:
+  group: tribe-exact-profile-309
+  cancel-in-progress: false
+
 jobs:
-  build-number-and-profiles:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-309' && github.event_name == 'push' && github.event.head_commit.message == 'Check exact Tribe iOS 309 build number and signing credentials'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
+  provisioning:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-exact-profile-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Provision exact Tribe iOS build 309 with the existing certificate'
+    runs-on: macos-26
+    timeout-minutes: 6
     steps:
-      - name: Check out the reviewed read-only check
+      - name: Check out reviewed provisioning tool
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Read exact build number and provisioning state
+
+      - name: Verify existing profile or create one for the existing Tribe signing identity
+        shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: node ci/tribe-signing/check-ios-309.mjs
-
-  credential-check:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-309' && github.event_name == 'push' && github.event.head_commit.message == 'Check exact Tribe iOS 309 build number and signing credentials' }}
-    runs-on: macos-26
-    timeout-minutes: 20
-    env:
-      BUNDLE_FROZEN: 'true'
-    steps:
-      - name: Check out the reviewed probe
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Configure Ruby for locked Fastlane
-        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
-        with:
-          ruby-version: '3.3.14'
-          working-directory: ci/tribe-signing
-          bundler-cache: false
-
-      - name: Set up local Match dependencies
-        shell: bash
-        working-directory: ci/tribe-signing
-        run: |
-          umask 077
-          export BUNDLE_GEMFILE="$PWD/Gemfile"
-          export BUNDLE_PATH="$RUNNER_TEMP/tribe-signing-bundle"
-          export BUNDLE_APP_CONFIG="$RUNNER_TEMP/tribe-signing-bundle-config"
-          sudo xcode-select --switch /Applications/Xcode_26.4.1.app/Contents/Developer
-          xcodebuild -version | grep -Fx 'Xcode 26.4.1'
-          ruby -e 'puts "ios_ruby_version=#{RUBY_VERSION}"; puts "ios_ruby_platform=#{RUBY_PLATFORM}"'
-          bundle --version
-          log="$RUNNER_TEMP/tribe-credential-bundle.log"
-          if ! bundle install --jobs 2 --retry 2 > "$log" 2>&1; then
-            echo "ios_signing_preflight_failed_stage=dependencies"
-            python3 diagnose-bundler.py "$log" Gemfile.lock
-            exit 1
-          fi
-          bundle exec ruby -e 'version = Gem::Specification.find_by_name("fastlane").version.to_s; abort unless version == "2.229.1" && Gem::Specification.find_by_name("CFPropertyList").version.to_s == "3.0.8"; puts "ios_locked_fastlane=#{version}"'
-
-      - name: Check exact Match asset access and distribution identity
-        shell: bash
-        env:
-          BUNDLE_PATH: ${{ runner.temp }}/tribe-signing-bundle
-          BUNDLE_APP_CONFIG: ${{ runner.temp }}/tribe-signing-bundle-config
-          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
-          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash ci/tribe-signing/check-ios.sh
+        run: node ci/tribe-signing/prepare-ios-309-profile.mjs
 
-      - name: Clear runner-local signing diagnostics
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import shutil
-
-          root = Path(os.environ["RUNNER_TEMP"])
-          for name in ("tribe-credential-bundle", "tribe-keychain", "tribe-match"):
-              (root / (name + ".log")).unlink(missing_ok=True)
-          for name in ("tribe-signing-bundle", "tribe-signing-bundle-config"):
-              shutil.rmtree(root / name, ignore_errors=True)
-          PY
+      - name: Transport only the encrypted profile
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tribe-309-ios-profile-encrypted
+          path: ${{ runner.temp }}/tribe-309-ios-profile.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
