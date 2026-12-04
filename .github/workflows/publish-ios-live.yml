@@ -161,7 +161,9 @@ jobs:
               stage = "app";
               const app = resource("apps", await get(`${appPath}?fields[apps]=bundleId,primaryLocale`));
               requireCondition(app.id === storeID && app.attributes.bundleId === bundleID, "unexpected_app");
-              console.log(`asc_primary_locale_en_us=${app.attributes.primaryLocale === "en-US"}`);
+              const primaryLocale = app.attributes.primaryLocale;
+              console.log(`asc_primary_locale=${typeof primaryLocale === "string" &&
+                /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(primaryLocale) ? primaryLocale : "unknown"}`);
 
               stage = "build";
               let build;
@@ -231,17 +233,24 @@ jobs:
               const localFields = "locale,description,keywords,marketingUrl,promotionalText,supportUrl,whatsNew";
               const localizations = async id => rows(await get(`/v1/appStoreVersions/${id}/appStoreVersionLocalizations` +
                 `?fields[appStoreVersionLocalizations]=${localFields}&limit=100`), "appStoreVersionLocalizations");
-              const matchingLocale = values => values.filter(row => row.attributes?.locale === "en-US");
-              const [currentLocale, ...otherLocales] = matchingLocale(await localizations(versionID));
-              requireCondition(otherLocales.length === 0, "ambiguous_en_us");
+              const currentLocales = await localizations(versionID);
+              const previousLocales = await localizations(priorID);
+              const englishLocales = new Set([...currentLocales, ...previousLocales].map(row => row.attributes?.locale)
+                .filter(value => typeof value === "string" && /^en-[A-Z]{2}$/.test(value)));
+              const englishLocale = englishLocales.has(primaryLocale) ? primaryLocale :
+                englishLocales.has("en-US") ? "en-US" : englishLocales.size === 1 ? englishLocales.values().next().value : null;
+              requireCondition(englishLocale, "authoritative_english_locale_missing_or_ambiguous");
+              const matchingLocale = values => values.filter(row => row.attributes?.locale === englishLocale);
+              const [currentLocale, ...otherLocales] = matchingLocale(currentLocales);
+              requireCondition(otherLocales.length === 0, "ambiguous_english_locale");
               if (!currentLocale) {
-                const old = matchingLocale(await localizations(priorID));
+                const old = matchingLocale(previousLocales);
                 requireCondition(old.length === 1 && old[0].attributes.description && old[0].attributes.supportUrl,
-                  "authoritative_en_us_missing");
+                  "authoritative_english_metadata_missing");
                 const { description, keywords, marketingUrl, promotionalText, supportUrl } = old[0].attributes;
                 await post("/v1/appStoreVersionLocalizations", {
                   type: "appStoreVersionLocalizations",
-                  attributes: { locale: "en-US", description, keywords, marketingUrl, promotionalText, supportUrl, whatsNew: notes },
+                  attributes: { locale: englishLocale, description, keywords, marketingUrl, promotionalText, supportUrl, whatsNew: notes },
                   relationships: { appStoreVersion: linkage("appStoreVersions", versionID) },
                 });
               } else if (currentLocale.attributes.whatsNew !== notes) {
@@ -249,7 +258,7 @@ jobs:
                   type: "appStoreVersionLocalizations", id: currentLocale.id, attributes: { whatsNew: notes },
                 });
               }
-              console.log("asc_release_notes_en_us_applied=true");
+              console.log(`asc_release_notes_applied=true locale=${englishLocale}`);
 
               stage = "export_compliance";
               if (attributes.usesNonExemptEncryption !== false) {
