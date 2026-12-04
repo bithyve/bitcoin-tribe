@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   submit:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Stage verified Bitcoin Tribe iOS 0.6.5 build 308 age rating'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Diagnose verified Bitcoin Tribe iOS 308 age-rating validation'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -68,6 +68,23 @@ jobs:
               ["permission", /not authorized|permission|role/],
             ];
             return classifications.filter(([, pattern]) => pattern.test(messages)).map(([name]) => name);
+          }
+          function ageValidationFields(errors) {
+            const fields = ["advertising", "ageAssurance", "ageRatingOverride", "ageRatingOverrideV2",
+              "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships", "developerAgeRatingInfoUrl",
+              "gambling", "gamblingSimulated", "gracRatingClassificationNumber", "gunsOrOtherWeapons",
+              "healthOrWellnessTopics", "horrorOrFearThemes", "kidsAgeBand", "koreaAgeRatingOverride", "lootBox",
+              "matureOrSuggestiveThemes", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls",
+              "profanityOrCrudeHumor", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
+              "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent",
+              "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"];
+            const required = errors.filter(error => error.code === "ENTITY_ERROR.ATTRIBUTE.REQUIRED");
+            const pointers = fields.filter(field => required.some(error =>
+              error.source?.pointer === `/data/attributes/${field}`));
+            const mentions = fields.filter(field => required.some(error =>
+              new RegExp(`\\b${field}\\b`, "i").test(`${error.title ?? ""} ${error.detail ?? ""}`)));
+            console.log(`asc_age_required_count=${required.length} pointers=${pointers.join(",") || "none"} ` +
+              `mentions=${mentions.join(",") || "none"}`);
           }
           function rows(document, type) {
             requireCondition(Array.isArray(document?.data) && document.links?.next == null &&
@@ -133,6 +150,7 @@ jobs:
                   const classes = classify(errors);
                   console.log(`asc_submission_error_codes=${[...new Set(codes)].slice(0, 8).join(",") || "none"}`);
                   console.log(`asc_submission_error_classes=${classes.join(",") || "unclassified"}`);
+                  if (stage === "age_declaration_update") ageValidationFields(errors);
                   throw new Error();
                 }
                 return document;
