@@ -27,10 +27,11 @@ def verified_aab(app, pins):
     receipt = json.loads((WORK / "artifact.json").read_text())
     digest, size = hash_file(bundle)
     require(receipt == {
-        "platform": "android", "name": "tribe-308.aab", "size": size, "sha256": digest,
+        "platform": "android", "name": "tribe-309.aab", "size": size, "sha256": digest,
         "app_commit": pins["app_commit"], "sdk_commit": pins["sdk_commit"],
         "native_manifest_sha256": pins["native_manifest_sha256"],
-        "package": "com.bithyve.tribe", "version": "0.6.5", "build": 308,
+        "native_artifact_app_commit": pins["native_artifact_app_commit"],
+        "package": "com.bithyve.tribe", "version": "0.6.5", "build": 309,
     })
     return bundle, digest
 
@@ -59,7 +60,7 @@ def build_apk(bundle, tools):
     for path in (WORK / "upload.jks", credentials / "store.password",
                  credentials / "key.password", credentials / "key.alias"):
         require(path.is_file() and not path.is_symlink() and stat.S_IMODE(path.stat().st_mode) == 0o600)
-    apk_set = WORK / "tribe-308-universal.apks"
+    apk_set = WORK / "tribe-309-universal.apks"
     with (WORK / "android-apk-build.log").open("xb") as log:
         subprocess.run([
             "java", "-jar", str(jar), "build-apks", f"--bundle={bundle}", f"--output={apk_set}",
@@ -68,7 +69,7 @@ def build_apk(bundle, tools):
             f"--key-pass=file:{credentials / 'key.password'}",
             "--ks-key-alias=" + (credentials / "key.alias").read_text(encoding="utf-8"),
         ], stdout=log, stderr=subprocess.STDOUT, check=True)
-    apk = WORK / "tribe-308-arm64.apk"
+    apk = WORK / "tribe-309-arm64.apk"
     with ZipFile(apk_set) as archive:
         require([name for name in archive.namelist() if name.endswith(".apk")] == ["universal.apk"])
         with archive.open("universal.apk") as packaged, apk.open("xb") as output:
@@ -85,7 +86,7 @@ def verify_apk(apk, bundle, tools, signing_digest):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     identity = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(apk)],
                                        stderr=subprocess.STDOUT, text=True)
-    require(re.search(r"^package: name='com\.bithyve\.tribe' versionCode='308' versionName='0\.6\.5'(?:\s|$)",
+    require(re.search(r"^package: name='com\.bithyve\.tribe' versionCode='309' versionName='0\.6\.5'(?:\s|$)",
                       identity, re.M))
     with ZipFile(bundle) as aab, ZipFile(apk) as companion:
         entries = payload_hashes(companion, "")

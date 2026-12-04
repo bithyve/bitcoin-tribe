@@ -32,6 +32,7 @@ def config():
             pin(content, 40)
         if name.endswith("_sha256"):
             pin(content)
+    require(value["build_number"] == 309)
     prefix = relative_path(value["native_prefix"])
     require(prefix.parts[0] == "native-sdk" and len(prefix.parts) > 1)
     require(hash_file(TOOLS / "recipient.pem")[0] == value["recipient_sha256"])
@@ -86,7 +87,8 @@ def inputs(app, platform):
     subprocess.run([sys.executable, str(TOOLS / "transport.py"), "fetch",
                     "--env-commit", value["native_env_commit"], "--prefix", value["native_prefix"],
                     "--manifest-sha256", value["native_manifest_sha256"], "--platform", platform,
-                    "--app-sha", value["app_commit"], "--sdk-sha", value["sdk_commit"],
+                    "--app-sha", value["native_artifact_app_commit"],
+                    "--sdk-sha", value["sdk_commit"],
                     "--out", str(output)], check=True)
     if platform == "android":
         project = output / "android"
@@ -144,7 +146,12 @@ def android_credentials():
 
 def seal(platform, binary, openssl, *, source_aab_sha256=None):
     value = config()
-    names = {"android": "tribe-308.aab", "android-apk": "tribe-308-arm64.apk", "ios": "tribe-308.ipa"}
+    build = value["build_number"]
+    names = {
+        "android": f"tribe-{build}.aab",
+        "android-apk": f"tribe-{build}-arm64.apk",
+        "ios": f"tribe-{build}.ipa",
+    }
     require(platform in names and binary.is_file())
     is_apk = platform == "android-apk"
     require(is_apk == (source_aab_sha256 is not None))
@@ -154,7 +161,8 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
         "platform": platform, "name": name, "size": size, "sha256": digest,
         "app_commit": value["app_commit"], "sdk_commit": value["sdk_commit"],
         "native_manifest_sha256": value["native_manifest_sha256"],
-        "package": "com.bithyve.tribe", "version": "0.6.5", "build": 308,
+        "native_artifact_app_commit": value["native_artifact_app_commit"],
+        "package": "com.bithyve.tribe", "version": "0.6.5", "build": build,
     }
     if is_apk:
         pin(source_aab_sha256)
@@ -167,7 +175,7 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
     with tarfile.open(plain, "x") as archive:
         archive.add(binary, arcname=name, recursive=False)
         archive.add(attestation, arcname="artifact.json", recursive=False)
-    out = Path(os.environ["RUNNER_TEMP"]) / f"tribe-308-{platform}.tar.cms"
+    out = Path(os.environ["RUNNER_TEMP"]) / f"tribe-{build}-{platform}.tar.cms"
     subprocess.run([openssl, "cms", "-encrypt", "-binary", "-aes-256-gcm", "-stream", "-outform", "DER",
                     "-in", str(plain), "-out", str(out), "-recip", str(TOOLS / "recipient.pem"),
                     "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256"],
@@ -177,7 +185,7 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
 
 
 def configured_value(name):
-    require(name in {"app_commit", "android_upload_cert_sha256"})
+    require(name in {"app_commit", "android_upload_cert_sha256", "android_rgb_elf_sha256"})
     print(config()[name])
 
 

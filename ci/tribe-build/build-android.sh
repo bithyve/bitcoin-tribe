@@ -47,8 +47,10 @@ curl -fsSL --max-time 90 --output "$jar" https://github.com/google/bundletool/re
 printf '%s  %s\n' 378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584 "$jar" | sha256sum -c - >/dev/null
 java -jar "$jar" validate --bundle="$binary" > "$work/android-validate.log" 2>&1
 java -jar "$jar" dump manifest --bundle="$binary" > "$work/android-manifest.xml" 2> "$work/android-manifest.log"
-python3 - "$binary" "$work/android-manifest.xml" <<'PY'
+expected_rgb="$(python3 "$tooling/stage.py" config-value android_rgb_elf_sha256)"
+python3 - "$binary" "$work/android-manifest.xml" "$expected_rgb" <<'PY'
 from collections import Counter
+import hashlib
 from zipfile import ZipFile
 from xml.etree.ElementTree import parse
 import sys
@@ -57,7 +59,8 @@ manifest = parse(sys.argv[2]).getroot()
 native = "{http://schemas.android.com/apk/res/android}"
 assert manifest.attrib["package"] == "com.bithyve.tribe"
 assert manifest.attrib[native+"versionName"] == "0.6.5"
-assert manifest.attrib[native+"versionCode"] == "308"
+assert manifest.attrib[native+"versionCode"] == "309"
+assert manifest.find("uses-sdk").get(native+"targetSdkVersion") == "36"
 with ZipFile(sys.argv[1]) as bundle:
     libraries = [n for n in bundle.namelist() if n.startswith("base/lib/") and n.endswith(".so")]
     counts = Counter(name.split("/")[2] for name in libraries)
@@ -67,8 +70,14 @@ with ZipFile(sys.argv[1]) as bundle:
             print(f"aab_native_libraries_{abi}={counts[abi]}")
     unknown_count = sum(count for abi, count in counts.items() if abi not in known_abis)
     print(f"aab_native_libraries_unknown={unknown_count}")
-    assert "base/lib/arm64-v8a/librgblibuniffi.so" in libraries, "AAB missing ARM64 RGB library"
-    assert set(counts) == {"arm64-v8a"}, "AAB contains libraries outside ARM64"
+    assert counts == {"arm64-v8a": 40}, "unexpected AAB ABI or native library count"
+    rgb = "base/lib/arm64-v8a/librgblibuniffi.so"
+    assert hashlib.sha256(bundle.read(rgb)).hexdigest() == sys.argv[3], "unexpected RGB library"
+    hm = bundle.read("base/assets/index.android.bundle")
+    assert b"https://bitcointribe.app/privacy-policy/" in hm, "privacy policy URL missing from bundle"
+    print("aab_rgb_elf_sha256=" + sys.argv[3])
+    print("aab_hermes_sha256=" + hashlib.sha256(hm).hexdigest())
+    print("aab_privacy_policy_url_present=true")
 PY
-echo "AAB identity com.bithyve.tribe 0.6.5 (308) verified with ARM64 RGB library"
+echo "AAB identity com.bithyve.tribe 0.6.5 (309) verified with ARM64 RGB library"
 python3 "$tooling/stage.py" seal android "$binary" /usr/bin/openssl

@@ -1,14 +1,16 @@
-name: QA only - Sign the exact Tribe production AAB and companion APK
+name: Build only - Sign Tribe 309 Android packages
 
 'on':
-  workflow_dispatch:
+  push:
+    branches: [qa/tribe-android-signed-build-309]
+    paths: [.github/workflows/publish-android-live.yml]
 
 permissions:
   contents: read
 
 jobs:
   signed-build:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signed-build-308' }}
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-android-signed-build-309' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -74,8 +76,8 @@ jobs:
       - name: Transfer encrypted AAB only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-308-android-encrypted
-          path: ${{ runner.temp }}/tribe-308-android.tar.cms
+          name: tribe-309-android-encrypted
+          path: ${{ runner.temp }}/tribe-309-android.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -87,8 +89,8 @@ jobs:
       - name: Transfer encrypted companion APK only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-308-android-apk-encrypted
-          path: ${{ runner.temp }}/tribe-308-android-apk.tar.cms
+          name: tribe-309-android-apk-encrypted
+          path: ${{ runner.temp }}/tribe-309-android-apk.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -97,8 +99,8 @@ jobs:
         if: ${{ failure() && steps.android_build.outputs.gradle_diagnostic == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-308-android-gradle-diagnostic-encrypted
-          path: ${{ runner.temp }}/tribe-308-android-gradle-diagnostic.tar.cms
+          name: tribe-309-android-gradle-diagnostic-encrypted
+          path: ${{ runner.temp }}/tribe-309-android-gradle-diagnostic.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
