@@ -77,7 +77,10 @@ jobs:
               });
               console.log(`asc_audit_http stage=${stage} status=${response.status}`);
               if (!response.ok) {
-                await response.body?.cancel();
+                const error = await response.json().catch(() => null);
+                const codes = Array.isArray(error?.errors) ? error.errors.map(item => item.code)
+                  .filter(code => typeof code === "string" && /^[A-Z_][A-Z0-9_.-]{1,80}$/.test(code)) : [];
+                console.log(`asc_audit_error stage=${stage} codes=${codes.slice(0, 8).join(",") || "none"}`);
                 if (response.status === 404) return { data: null };
                 throw new Error();
               }
@@ -112,10 +115,24 @@ jobs:
               }
             }
             async function appDeclarations() {
-              const items = exactList(await get("app_declarations", `${app}/appEncryptionDeclarations` +
-                `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}&limit=25`), "appEncryptionDeclarations");
-              console.log(`asc_audit_app_declarations_count=${items.length}`);
-              for (const row of items) console.log(`asc_audit_app_declaration ${JSON.stringify(describe(row.attributes, declarationFields))}`);
+              const fields = `fields[appEncryptionDeclarations]=${declarationFields.join(",")}`;
+              const possible = await Promise.allSettled([
+                get("app_declarations_direct", `${app}/appEncryptionDeclarations?${fields}&limit=25`),
+                get("app_declarations_filter", `/v1/appEncryptionDeclarations?filter[app]=${appId}&${fields}&limit=25`),
+                get("app_declarations_linkage", `${app}/relationships/appEncryptionDeclarations?limit=25`),
+              ]);
+              const distinct = new Map();
+              for (const [index, item] of possible.entries()) {
+                if (item.status !== "fulfilled" || item.value?.data == null) continue;
+                const rows = exactList(item.value, "appEncryptionDeclarations");
+                console.log(`asc_audit_declaration_route_count route=${["direct", "filter", "linkage"][index]} count=${rows.length}`);
+                for (const row of rows) distinct.set(ID(row.id), row.attributes ?? distinct.get(row.id));
+              }
+              console.log(`asc_audit_visible_app_declarations_count=${distinct.size}`);
+              for (const [id, fieldsFromList] of distinct.entries()) {
+                const current = fieldsFromList ?? (await get("app_declaration_record", `/v1/appEncryptionDeclarations/${id}?${fields}`)).data?.attributes;
+                if (current) console.log(`asc_audit_app_declaration ${JSON.stringify(describe(current, declarationFields))}`);
+              }
             }
             async function age() {
               const ratingFields = ["state", "appStoreState", "appStoreAgeRating", "brazilAgeRatingV2", "franceAgeRating"];
