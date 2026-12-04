@@ -12,11 +12,11 @@ concurrency:
 
 jobs:
   submit:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Stage verified Bitcoin Tribe iOS 308 age questionnaire'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Stage only the verified Bitcoin Tribe iOS 308 review item'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
-      - name: Record verified age descriptors and stage the exact version
+      - name: Verify existing metadata and stage the exact iOS version
         shell: bash
         env:
           TRIBE_PAYLOAD_TOKEN: ${{ secrets.ACCESS_TOKEN_GITHUB }}
@@ -78,15 +78,6 @@ jobs:
             "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent",
             "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"];
 
-          function ageValidationFields(errors) {
-            const required = errors.filter(error => error.code === "ENTITY_ERROR.ATTRIBUTE.REQUIRED");
-            const pointers = ageFields.filter(field => required.some(error =>
-              error.source?.pointer === `/data/attributes/${field}`));
-            const mentions = ageFields.filter(field => required.some(error =>
-              new RegExp(`\\b${field}\\b`, "i").test(`${error.title ?? ""} ${error.detail ?? ""}`)));
-            console.log(`asc_age_required_count=${required.length} pointers=${pointers.join(",") || "none"} ` +
-              `mentions=${mentions.join(",") || "none"}`);
-          }
           function rows(document, type) {
             requireCondition(Array.isArray(document?.data) && document.links?.next == null &&
               document.data.every(row => row.type === type), "incomplete_or_unexpected_list");
@@ -151,14 +142,12 @@ jobs:
                   const classes = classify(errors);
                   console.log(`asc_submission_error_codes=${[...new Set(codes)].slice(0, 8).join(",") || "none"}`);
                   console.log(`asc_submission_error_classes=${classes.join(",") || "unclassified"}`);
-                  if (stage === "age_declaration_update") ageValidationFields(errors);
                   throw new Error();
                 }
                 return document;
               }
               const get = (path, allowed) => request("GET", path, undefined, allowed);
               const post = (path, data) => request("POST", path, { data }, [201]);
-              const patch = (path, data, allowed = [200]) => request("PATCH", path, { data }, allowed);
 
               stage = "release_notes";
               const notesResponse = await fetch(
@@ -202,11 +191,15 @@ jobs:
 
               stage = "versions";
               const found = rows(await get(`${appPath}/appStoreVersions?filter[platform]=IOS` +
-                `&filter[versionString]=${release}&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=2`),
+                `&filter[versionString]=0.6.4,${release}&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=3`),
                 "appStoreVersions");
-              requireCondition(found.length === 1 && found[0].attributes?.platform === "IOS" &&
-                found[0].attributes?.versionString === release, "existing_exact_draft_not_unique");
-              const version = found[0];
+              const versions = found.filter(row => row.attributes?.platform === "IOS" && row.attributes?.versionString === release);
+              const publishedVersions = found.filter(row => row.attributes?.platform === "IOS" &&
+                row.attributes?.versionString === "0.6.4" && versionState(row) === "READY_FOR_DISTRIBUTION");
+              requireCondition(found.length === 2 && versions.length === 1 && publishedVersions.length === 1,
+                "existing_exact_draft_not_unique");
+              const version = versions[0];
+              const publishedVersionID = identifier(publishedVersions[0].id);
               requireCondition(editableStates.has(versionState(version)) && version.attributes.releaseType === "AFTER_APPROVAL",
                 "draft_or_release_type_changed");
               const versionID = identifier(version.id);
@@ -253,41 +246,37 @@ jobs:
               const agePath = `/v1/appInfos/${identifier(editableAppInfo.id)}/ageRatingDeclaration` +
                 `?fields[ageRatingDeclarations]=${ageFields.join(",")}`;
               const age = resource("ageRatingDeclarations", await get(agePath));
-              requireCondition(newDescriptors.every(field => Object.hasOwn(age.attributes, field) &&
-                (age.attributes[field] === null || age.attributes[field] === false)), "unexpected_new_age_answer");
-              const oldFields = ageFields.filter(field => !newDescriptors.includes(field));
+              requireCondition(newDescriptors.every(field => age.attributes[field] === false), "verified_age_answers_not_present");
               requireCondition(age.attributes.ageRatingOverride === "SEVENTEEN_PLUS" &&
                 age.attributes.ageRatingOverrideV2 === "EIGHTEEN_PLUS" &&
                 age.attributes.messagingAndChat === true, "unexpected_existing_age_answers");
-              const missing = newDescriptors.filter(field => age.attributes[field] === null);
-              if (missing.length) {
-                stage = "age_declaration_update";
-                await patch(`/v1/ageRatingDeclarations/${age.id}`, {
-                  type: "ageRatingDeclarations", id: age.id,
-                  attributes: Object.fromEntries(missing.map(field => [field, false])),
-                });
-              }
-              stage = "age_declaration_verify";
-              const ageReadback = resource("ageRatingDeclarations", await get(agePath));
-              requireCondition(ageReadback.id === age.id && newDescriptors.every(field => ageReadback.attributes[field] === false) &&
-                oldFields.every(field => ageReadback.attributes[field] === age.attributes[field]), "age_readback_conflict");
               console.log("asc_age_new_descriptors=sharedLocation:false,datingAndRelationships:false,socialMedia:false");
               console.log("asc_age_prior_answers_preserved=true");
 
               stage = "review_inventory";
               const activeStates = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING";
+              const reviewFieldsQuery = "?fields[reviewSubmissions]=platform,state,submittedDate,app,appStoreVersionForReview" +
+                "&include=app,appStoreVersionForReview&fields[apps]=bundleId&fields[appStoreVersions]=versionString";
               const reviews = rows(await get(`${appPath}/reviewSubmissions?filter[platform]=IOS&filter[state]=${activeStates}` +
-                "&fields[reviewSubmissions]=platform,state,appStoreVersionForReview&include=appStoreVersionForReview&limit=30"),
-                "reviewSubmissions");
-              const own = reviews.filter(review => review.relationships?.appStoreVersionForReview?.data?.id === versionID);
-              requireCondition(reviews.length === 1 && own.length === 1, "existing_308_draft_not_unique");
-              const review = own[0];
-              requireCondition(review.attributes?.state === "READY_FOR_REVIEW", "existing_ios_review_not_ready");
+                "&" + reviewFieldsQuery.slice(1) + "&limit=30"), "reviewSubmissions");
+              requireCondition(reviews.length === 1, "existing_308_draft_not_unique");
+              const review = reviews[0];
+              const belongsToStage = row => row.attributes?.state === "READY_FOR_REVIEW" &&
+                row.attributes?.platform === "IOS" && row.attributes?.submittedDate == null &&
+                row.relationships?.app?.data?.type === "apps" && row.relationships.app.data.id === storeID;
+              requireCondition(belongsToStage(review), "existing_ios_review_not_ready");
+              const relatedVersion = row => row.relationships?.appStoreVersionForReview?.data?.type === "appStoreVersions" ?
+                row.relationships.appStoreVersionForReview.data.id : null;
+              const priorPointer = relatedVersion(review);
+              const reviewPath = `/v1/reviewSubmissions/${identifier(review.id)}`;
               stage = "review_items";
-              const itemPath = `/v1/reviewSubmissions/${identifier(review.id)}/items` +
-                "?fields[reviewSubmissionItems]=appStoreVersion&limit=5";
+              const itemPath = `${reviewPath}/items?fields[reviewSubmissionItems]=appStoreVersion&limit=5`;
               const existingItems = rows(await get(itemPath), "reviewSubmissionItems");
+              requireCondition(existingItems.length === 0 || (existingItems.length === 1 &&
+                existingItems[0].relationships?.appStoreVersion?.data?.id === versionID), "existing_unrelated_review_item");
               if (!existingItems.length) {
+                requireCondition([publishedVersionID, versionID].includes(priorPointer), "unexplained_empty_review_version");
+                console.log("asc_single_unsubmitted_exact_app_draft_empty=true");
                 stage = "add_review_item";
                 await post("/v1/reviewSubmissionItems", {
                   type: "reviewSubmissionItems", relationships: {
@@ -300,6 +289,15 @@ jobs:
               const items = rows(await get(itemPath), "reviewSubmissionItems");
               requireCondition(items.length === 1 &&
                 items[0].relationships?.appStoreVersion?.data?.id === versionID, "unexpected_review_items");
+              console.log("asc_review_item_exact_065=true");
+              const staged = resource("reviewSubmissions", await get(reviewPath + reviewFieldsQuery));
+              requireCondition(staged.id === review.id && belongsToStage(staged) && relatedVersion(staged) === versionID,
+                "staged_review_association_unverified");
+              const stagedVersion = resource("appStoreVersions", await get(`${versionPath}` +
+                "?fields[appStoreVersions]=platform,versionString,appVersionState,releaseType"));
+              requireCondition(stagedVersion.id === versionID && stagedVersion.attributes?.versionString === release &&
+                stagedVersion.attributes?.platform === "IOS" && stagedVersion.attributes?.releaseType === "AFTER_APPROVAL" &&
+                versionState(stagedVersion) === "READY_FOR_REVIEW", "staged_version_state_unverified");
               console.log("asc_review_staged=true state=READY_FOR_REVIEW exact_items=1 submitted=false");
             } catch {
               console.log(`asc_submission_failed_stage=${stage}`);
