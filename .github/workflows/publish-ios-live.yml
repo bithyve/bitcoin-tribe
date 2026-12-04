@@ -1,192 +1,251 @@
-name: QA only - Read Tribe App Store Connect access
+name: Upload exact Bitcoin Tribe iOS 308
 
-'on':
-  workflow_dispatch:
+on:
+  push:
+    branches: [qa/tribe-ios-upload-exact-308]
 
 permissions: {}
 
+concurrency:
+  group: tribe-ios-upload-exact-308
+  cancel-in-progress: false
+
 jobs:
-  app-access:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-store-readonly-308' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
+  upload:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-upload-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Upload approved Bitcoin Tribe iOS 308 exact IPA'
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      TRIBE_PAYLOAD_COMMIT: f0fb7452c3ea63f3ccfeda2df7471ac897b20d76
+      TRIBE_IPA_PATH: qa/release-308/tribe-308.ipa
+      TRIBE_IPA_SHA256: b52b10da70dbe61f6cef2666f30915225c3c4ceab8991a4d2a4cbd9588163078
+      TRIBE_IPA_SIZE: '51975389'
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
-      - name: Check current Tribe app and build metadata
+      - name: Fetch and verify the exact signed IPA
+        shell: bash
+        env:
+          TRIBE_PAYLOAD_TOKEN: ${{ secrets.ACCESS_TOKEN_GITHUB }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/tribe-ios-upload.XXXXXXXX")"
+          printf 'TRIBE_UPLOAD_DIR=%s\n' "$work" >> "$GITHUB_ENV"
+          python3 - "$work/tribe-308.ipa" <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          import zipfile
+
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          stage = "transport_config"
+          try:
+              commit = os.environ["TRIBE_PAYLOAD_COMMIT"]
+              token = os.environ.pop("TRIBE_PAYLOAD_TOKEN")
+              relative = os.environ["TRIBE_IPA_PATH"]
+              digest = os.environ["TRIBE_IPA_SHA256"]
+              size = int(os.environ["TRIBE_IPA_SIZE"])
+              if not re.fullmatch(r"[a-f0-9]{40}", commit) or not int(commit, 16) or not token:
+                  raise ValueError()
+              if relative != "qa/release-308/tribe-308.ipa":
+                  raise ValueError()
+              output = Path(sys.argv[1])
+              request = urllib.request.Request(
+                  f"https://raw.githubusercontent.com/bithyve/bitcoin-tribe-envs/{commit}/{relative}",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              stage = "private_fetch"
+              total = 0
+              observed = hashlib.sha256()
+              deadline = time.monotonic() + 150
+              opener = urllib.request.build_opener(RejectRedirect())
+              with opener.open(request, timeout=30) as response, output.open("xb") as handle:
+                  while block := response.read(1024 * 1024):
+                      total += len(block)
+                      if total > size or time.monotonic() > deadline:
+                          raise ValueError()
+                      observed.update(block)
+                      handle.write(block)
+              stage = "ipa_digest"
+              if total != size or observed.hexdigest() != digest:
+                  raise ValueError()
+              stage = "ipa_identity"
+              with zipfile.ZipFile(output) as archive:
+                  matches = [entry for entry in archive.namelist()
+                             if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", entry)]
+                  if len(matches) != 1:
+                      raise ValueError()
+                  info = plistlib.loads(archive.read(matches[0]))
+                  if (info.get("CFBundleIdentifier"), info.get("CFBundleShortVersionString"),
+                      info.get("CFBundleVersion")) != ("com.bithyve.tribe", "0.6.5", "308"):
+                      raise ValueError()
+                  if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
+                      raise ValueError()
+              print("asc_ipa_verified=true version=0.6.5 build=308")
+              print(f"asc_ipa_sha256={digest}")
+          except urllib.error.HTTPError as exc:
+              print(f"asc_ipa_stage={stage} http={exc.code}")
+              raise SystemExit(1)
+          except Exception:
+              print(f"asc_ipa_failed_stage={stage}")
+              raise SystemExit(1)
+          PY
+      - name: Verify App Store identity and upload the exact IPA once
         shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
+          set -euo pipefail
+          umask 077
+          test "$(xcodebuild -version 2>/dev/null)" = $'Xcode 26.4.1\nBuild version 17E202'
           node <<'NODE'
           const { createPrivateKey, sign } = require("node:crypto");
-          const HOST = "https://api.appstoreconnect.apple.com";
-          const BUNDLE_ID = "com.bithyve.tribe";
-          const STORE_VERSION = "0.6.5";
-          const VERSION_STATES = new Set([
-            "ACCEPTED", "DEVELOPER_REJECTED", "IN_REVIEW", "INVALID_BINARY", "METADATA_REJECTED",
-            "PENDING_APPLE_RELEASE", "PENDING_DEVELOPER_RELEASE", "PREPARE_FOR_SUBMISSION",
-            "PROCESSING_FOR_DISTRIBUTION", "READY_FOR_DISTRIBUTION", "READY_FOR_REVIEW", "REJECTED",
-            "REPLACED_WITH_NEW_VERSION", "WAITING_FOR_EXPORT_COMPLIANCE", "WAITING_FOR_REVIEW",
-          ]);
-          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-          const status = (stage, code) => console.log(`asc_${stage}_http=${code}`);
+          const { openSync, closeSync, readFileSync, unlinkSync, writeFileSync } = require("node:fs");
+          const { spawnSync } = require("node:child_process");
+          const { join } = require("node:path");
 
-          function get(resource, key, keyId, issuer) {
-            const now = Math.floor(Date.now() / 1000);
-            const header = { alg: "ES256", kid: keyId, typ: "JWT" };
-            const claims = {
-              iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1",
-              scope: [`GET ${resource}`],
-            };
-            const message = `${encode(header)}.${encode(claims)}`;
-            const signature = sign("sha256", Buffer.from(message), {
-              key, dsaEncoding: "ieee-p1363",
-            }).toString("base64url");
-            return fetch(HOST + resource, {
-              method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
-              headers: { Authorization: `Bearer ${message}.${signature}` },
-            });
-          }
+          const bundleID = "com.bithyve.tribe";
+          const storeID = "6667112050";
+          const expiresAt = Date.parse("2026-12-04T11:00:22Z");
+          const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 
-          async function relationship(resource, kind, request) {
-            let http = "unavailable";
-            try {
-              const response = await request(resource);
-              http = response.status;
-              if (http !== 200) {
-                await response.body?.cancel();
-                return { http, exists: "unknown" };
-              }
-              const { data } = await response.json();
-              if (kind === "appStoreReviewDetails") {
-                return { http, exists: data === null ? false : data?.type === kind ? true : "unknown" };
-              }
-              if (Array.isArray(data) && data.every((row) => row?.type === kind)) {
-                return { http, exists: data.length > 0 };
-              }
-              return { http, exists: "unknown" };
-            } catch {
-              return { http, exists: "unknown" };
-            }
-          }
-
-          async function check() {
+          async function run() {
             let stage = "credential";
+            let keyFile;
             try {
-              const keyId = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
+              const keyID = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
               const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
               const encoded = process.env.APP_STORE_CONNECT_API_KEY;
               for (const name of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID",
                 "APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_API_KEY"]) {
                 delete process.env[name];
               }
-              if (!keyId || !issuer || !encoded) throw new Error();
+              if (!/^[A-Z0-9]{10}$/.test(keyID ?? "") ||
+                  !/^[a-f0-9-]{36}$/i.test(issuer ?? "") || !encoded) throw new Error();
+              const work = process.env.TRIBE_UPLOAD_DIR;
+              keyFile = join(work, `AuthKey_${keyID}.p8`);
               const pem = Buffer.from(encoded, "base64");
               let key;
               try {
                 key = createPrivateKey(pem);
+                if (key.asymmetricKeyType !== "ec" ||
+                    key.asymmetricKeyDetails.namedCurve !== "prime256v1") throw new Error();
+                writeFileSync(keyFile, pem, { flag: "wx", mode: 0o600 });
               } finally {
                 pem.fill(0);
               }
-              if (key.asymmetricKeyType !== "ec" ||
-                  key.asymmetricKeyDetails.namedCurve !== "prime256v1") {
-                throw new Error();
+
+              async function get(path, name) {
+                const now = Math.floor(Date.now() / 1000);
+                const header = { alg: "ES256", kid: keyID, typ: "JWT" };
+                const claims = { iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1",
+                  scope: [`GET ${path}`] };
+                const message = `${encode(header)}.${encode(claims)}`;
+                const signature = sign("sha256", Buffer.from(message),
+                  { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
+                const response = await fetch("https://api.appstoreconnect.apple.com" + path, {
+                  method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
+                  headers: { Authorization: `Bearer ${message}.${signature}` },
+                });
+                console.log(`asc_${name}_http=${response.status}`);
+                if (response.status !== 200) {
+                  await response.body?.cancel();
+                  throw new Error();
+                }
+                return response.json();
               }
 
-              stage = "app";
-              const appResource = `/v1/apps?filter[bundleId]=${BUNDLE_ID}&fields[apps]=bundleId&limit=2`;
-              const apps = await get(appResource, key, keyId, issuer);
-              status(stage, apps.status);
-              if (apps.status !== 200) {
-                await apps.body?.cancel();
-                return false;
-              }
-              const document = await apps.json();
-              const matches = document?.data;
-              const isArray = Array.isArray(matches);
-              console.log(`asc_app_data_array=${isArray}`);
-              const rows = isArray ? matches : [];
-              const appsCount = rows.filter((row) => row?.type === "apps").length;
-              const bundleFields = rows.filter((row) => typeof row?.attributes?.bundleId === "string").length;
-              const exactBundles = rows.filter((row) => row?.attributes?.bundleId === BUNDLE_ID).length;
-              const exactRows = rows.filter((row) => row?.type === "apps" &&
-                row.attributes?.bundleId === BUNDLE_ID && typeof row.id === "string" &&
-                /^[A-Za-z0-9_-]+$/.test(row.id));
-              console.log(`asc_app_records=${rows.length}`);
-              console.log(`asc_app_type_apps_records=${appsCount}`);
-              console.log(`asc_app_bundle_id_fields=${bundleFields}`);
-              console.log(`asc_app_exact_bundle_id_records=${exactBundles}`);
-              console.log(`asc_app_exact_match=${exactRows.length === 1}`);
-              if (exactRows.length !== 1) return false;
+              stage = "app_identity";
+              const apps = await get(`/v1/apps?filter[bundleId]=${bundleID}&fields[apps]=bundleId&limit=2`, "app");
+              const matches = apps.data.filter(app => app.type === "apps" && app.attributes?.bundleId === bundleID);
+              if (matches.length !== 1 || matches[0].id !== storeID) throw new Error();
+              console.log("asc_app_exact_match=true");
 
-              stage = "build_308";
-              const buildsResource = `/v1/builds?filter[app]=${exactRows[0].id}` +
+              stage = "build_duplicate_check";
+              const buildsPath = `/v1/builds?filter[app]=${storeID}` +
                 "&filter[version]=308&filter[preReleaseVersion.version]=0.6.5" +
-                "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version&limit=2";
-              const builds = await get(buildsResource, key, keyId, issuer);
-              status(stage, builds.status);
-              if (builds.status !== 200) {
-                await builds.body?.cancel();
-                return false;
+                "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version,processingState&limit=2";
+              function exactBuilds(document) {
+                if (!Array.isArray(document.data) || document.links?.next != null ||
+                    document.data.length > 1 || document.data.some(row => row.type !== "builds" ||
+                    row.attributes?.version !== "308")) throw new Error();
+                return document.data;
               }
-              const { data } = await builds.json();
-              if (!Array.isArray(data) || data.some((build) =>
-                build.type !== "builds" || build.attributes?.version !== "308")) {
+              const prior = exactBuilds(await get(buildsPath, "build_before"));
+              if (prior.length) {
+                console.log("asc_upload_skipped=build_308_already_exists");
                 throw new Error();
               }
-              console.log(`asc_build_308_visible=${data.length > 0}`);
-
-              stage = "store_version";
-              const request = (resource) => get(resource, key, keyId, issuer);
-              const versionResource = `/v1/apps/${exactRows[0].id}/appStoreVersions` +
-                `?filter[platform]=IOS&filter[versionString]=${STORE_VERSION}` +
-                "&fields[appStoreVersions]=platform,versionString,appVersionState&limit=2";
-              const versions = await request(versionResource);
-              status(stage, versions.status);
-              if (versions.status !== 200) {
-                await versions.body?.cancel();
-                return false;
+              console.log("asc_build_308_absent=true");
+              stage = "expiry";
+              if (Date.now() >= expiresAt) throw new Error();
+              stage = "upload";
+              const logPath = join(work, "altool.log");
+              const log = openSync(logPath, "wx", 0o600);
+              let delivery;
+              try {
+                console.log("asc_ipa_upload_invoked_once=true");
+                delivery = spawnSync("/usr/bin/xcrun", ["altool", "--upload-package",
+                  join(work, "tribe-308.ipa"), "--api-key", keyID, "--api-issuer", issuer,
+                  "--p8-file-path", keyFile, "--output-format", "json"], {
+                  stdio: ["ignore", log, log], timeout: 480000,
+                });
+              } finally {
+                closeSync(log);
               }
-              const versionDocument = await versions.json();
-              if (!Array.isArray(versionDocument?.data)) throw new Error();
-              const exactVersions = versionDocument.data.filter((entry) =>
-                entry?.type === "appStoreVersions" && entry.attributes?.platform === "IOS" &&
-                entry.attributes?.versionString === STORE_VERSION);
-              const pageComplete = versionDocument.links?.next == null;
-              console.log(`asc_store_version_exact_count=${exactVersions.length}`);
-              console.log(`asc_store_version_page_complete=${pageComplete}`);
-              if (!pageComplete || exactVersions.length > 1) {
-                console.log("asc_store_version_state=AMBIGUOUS");
-                return false;
-              }
-              if (exactVersions.length === 0) {
-                console.log("asc_store_version_state=ABSENT");
-                return true;
-              }
-
-              const [version] = exactVersions;
-              const providedState = version.attributes.appVersionState;
-              const state = VERSION_STATES.has(providedState) ? providedState : "UNKNOWN";
-              console.log(`asc_store_version_state=${state}`);
-              if (typeof version.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(version.id)) {
+              if (delivery.status !== 0) {
+                const logText = readFileSync(logPath, "utf8");
+                const codes = [...new Set(logText.match(/\bITMS-\d{5}\b/g) ?? [])].slice(0, 8);
+                const kind = delivery.error?.code === "ETIMEDOUT" ? "timeout" :
+                  /authentication failed|not authorized|invalid.*api.key/i.test(logText) ? "authentication" :
+                  /already uploaded|redundant binary|bundle version must be higher/i.test(logText) ? "duplicate" :
+                  /expired.*certificate|certificate.*expired/i.test(logText) ? "certificate_expired" :
+                  codes.length ? "store_validation" : "unclassified";
+                console.log(`asc_ipa_delivery=unconfirmed class=${kind} codes=${codes.join(",") || "none"}`);
                 throw new Error();
               }
-              const relationshipPath = `/v1/appStoreVersions/${version.id}/relationships`;
-              const [review, locale] = await Promise.all([
-                relationship(`${relationshipPath}/appStoreReviewDetail`, "appStoreReviewDetails", request),
-                relationship(`${relationshipPath}/appStoreVersionLocalizations?limit=1`, "appStoreVersionLocalizations", request),
-              ]);
-              status("store_review_detail", review.http);
-              console.log(`asc_store_review_detail_exists=${review.exists}`);
-              status("store_localization", locale.http);
-              console.log(`asc_store_localization_exists=${locale.exists}`);
-              return state !== "UNKNOWN";
+              console.log("asc_ipa_delivery=accepted");
+
+              stage = "build_status";
+              const validStates = new Set(["PROCESSING", "FAILED", "INVALID", "VALID"]);
+              for (let attempt = 0; attempt < 20; attempt++) {
+                const [build] = exactBuilds(await get(buildsPath, "build_after"));
+                const state = build?.attributes?.processingState;
+                if (build && validStates.has(state)) {
+                  console.log(`asc_build_308_processing_state=${state}`);
+                  if (state === "VALID") return;
+                  if (state === "FAILED" || state === "INVALID") throw new Error();
+                }
+                await new Promise(resolve => setTimeout(resolve, 15000));
+              }
+              console.log("asc_build_308_processing_state=WAITING");
             } catch {
-              console.error(`asc_${stage}_diagnostic_error`);
-              return false;
+              console.log(`asc_failed_stage=${stage}`);
+              process.exitCode = 1;
+            } finally {
+              if (keyFile) {
+                try { unlinkSync(keyFile); } catch { /* cleanup step removes the private directory */ }
+              }
             }
           }
-
-          check().then((passed) => { process.exitCode = passed ? 0 : 1; });
+          run();
           NODE
+      - name: Clean up local upload material
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${TRIBE_UPLOAD_DIR:-}" == "$RUNNER_TEMP"/tribe-ios-upload.* ]]; then
+            rm -rf -- "$TRIBE_UPLOAD_DIR"
+          fi
