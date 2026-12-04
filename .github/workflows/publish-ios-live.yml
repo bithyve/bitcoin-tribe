@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   submit:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Submit approved Bitcoin Tribe iOS 0.6.5 build 308'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Preserve approved Bitcoin Tribe 307 export setting for iOS 308 and submit'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -273,9 +273,24 @@ jobs:
                   const newFlag = attributes.usesNonExemptEncryption;
                   console.log(`asc_prior_064_nonexempt=${typeof priorFlag === "boolean" ? priorFlag : "unknown"}`);
                   console.log(`asc_build_308_nonexempt=${typeof newFlag === "boolean" ? newFlag : "unknown"}`);
-                  requireCondition(false, "build_308_needs_export_compliance");
+                  requireCondition(declaration === null && newFlag == null &&
+                    ["READY_FOR_DISTRIBUTION", "READY_FOR_SALE"].includes(versionState(prior[0])) &&
+                    oldBuild?.type === "builds" && oldBuild.attributes?.version === "307" && priorFlag === false,
+                    "build_308_export_setting_cannot_inherit_published_307");
+                  stage = "preserve_export_setting";
+                  const buildResource = `/v1/builds/${buildID}`;
+                  const updated = resource("builds", await patch(buildResource, {
+                    type: "builds", id: buildID, attributes: { usesNonExemptEncryption: priorFlag },
+                  }));
+                  requireCondition(updated.id === buildID && updated.attributes?.usesNonExemptEncryption === false,
+                    "build_308_export_update_not_verified");
+                  const readback = resource("builds", await get(`${buildResource}?fields[builds]=version,usesNonExemptEncryption`));
+                  requireCondition(readback.id === buildID && readback.attributes?.version === "308" &&
+                    readback.attributes?.usesNonExemptEncryption === false, "build_308_export_readback_not_verified");
+                  console.log("asc_export_compliance=preserved_published_307_exemption");
+                } else {
+                  console.log("asc_export_compliance=existing_approved_308_declaration");
                 }
-                console.log("asc_export_compliance=existing_approved_308_declaration");
               } else {
                 console.log("asc_export_compliance=apple_308_nonexempt_false");
               }
