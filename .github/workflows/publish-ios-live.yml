@@ -1,18 +1,18 @@
-name: Read Bitcoin Tribe iOS 308 App Store readiness
+name: Read Bitcoin Keeper App Store encryption status
 
 on:
   push:
-    branches: [qa/tribe-ios-declarations-readonly-308]
+    branches: [qa/keeper-france-encryption-readonly]
 
 permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Verify Bitcoin Tribe 308 draft item read only'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/keeper-france-encryption-readonly' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Bitcoin Keeper App Store encryption status'
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 3
     steps:
-      - name: Read declarations, pending review and published age rating
+      - name: Read only the exact Keeper app and live iOS release
         shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
@@ -22,173 +22,117 @@ jobs:
           set -euo pipefail
           node <<'NODE'
           const { createPrivateKey, sign } = require("node:crypto");
-          const appId = "6667112050";
-          const app = `/v1/apps/${appId}`;
-          const safe = value => typeof value === "boolean" || typeof value === "number" ||
-            (typeof value === "string" && /^[A-Za-z0-9_+.-]{1,50}$/.test(value)) ? value : null;
-          const enumFields = [
-            "advertising", "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships",
-            "gambling", "gamblingSimulated", "gunsOrOtherWeapons", "healthOrWellnessTopics", "kidsAgeBand",
-            "lootBox", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls", "profanityOrCrudeHumor",
-            "ageAssurance", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
-            "socialMedia", "socialMediaAgeRestricted", "horrorOrFearThemes", "matureOrSuggestiveThemes",
-            "unrestrictedWebAccess", "userGeneratedContent", "violenceCartoonOrFantasy",
-            "violenceRealisticProlongedGraphicOrSadistic", "violenceRealistic", "ageRatingOverride", "ageRatingOverrideV2",
-          ];
+          const APP_ID = "1545535925";
+          const BUNDLE = "io.hexawallet.keeper";
+          const VERSION = "2.6.6";
+          const appPath = `/v1/apps/${APP_ID}`;
           const declarationFields = [
-            "platform", "usesEncryption", "exempt", "containsProprietaryCryptography", "containsThirdPartyCryptography",
-            "availableOnFrenchStore", "appEncryptionDeclarationState",
+            "usesEncryption", "exempt", "containsProprietaryCryptography",
+            "containsThirdPartyCryptography", "availableOnFrenchStore", "appEncryptionDeclarationState",
           ];
-          const describe = (object, keys) => Object.fromEntries(keys.map(k => [k, safe(object?.[k])]));
-          const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
-          const ID = value => {
-            if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(value)) throw new Error();
+          const declarationStates = new Set(["CREATED", "IN_REVIEW", "APPROVED", "REJECTED", "INVALID", "EXPIRED"]);
+          const releaseStates = new Set(["READY_FOR_DISTRIBUTION", "READY_FOR_SALE"]);
+          const booleanOrNull = value => typeof value === "boolean" ? value : null;
+          const encode = object => Buffer.from(JSON.stringify(object)).toString("base64url");
+          function requireCondition(ok, label) {
+            if (ok) return;
+            console.log(`keeper_asc_guard=${label}`);
+            throw new Error();
+          }
+          function identifier(value) {
+            requireCondition(typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value), "resource_id");
             return value;
-          };
-          const exactList = (doc, type) => {
-            if (!Array.isArray(doc?.data) || doc.links?.next != null || doc.data.some(r => r.type !== type)) throw new Error();
-            return doc.data;
-          };
+          }
+          function rows(document, type) {
+            requireCondition(Array.isArray(document?.data) && document.links?.next == null &&
+              document.data.every(row => row.type === type), "unexpected_list");
+            return document.data;
+          }
+          function declared(row) {
+            if (row == null) return null;
+            requireCondition(row.type === "appEncryptionDeclarations", "declaration_resource_type");
+            return Object.fromEntries(declarationFields.map(field => [field,
+              field === "appEncryptionDeclarationState" && declarationStates.has(row.attributes?.[field])
+                ? row.attributes[field] : booleanOrNull(row.attributes?.[field])]));
+          }
           async function run() {
             const keyId = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
             const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
-            const encoded = process.env.APP_STORE_CONNECT_API_KEY;
-            for (const k of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID", "APP_STORE_CONNECT_ISSUER_ID",
-              "APP_STORE_CONNECT_API_KEY"]) delete process.env[k];
-            const pem = Buffer.from(encoded ?? "", "base64");
+            const pem = Buffer.from(process.env.APP_STORE_CONNECT_API_KEY ?? "", "base64");
+            for (const name of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID", "APP_STORE_CONNECT_ISSUER_ID",
+              "APP_STORE_CONNECT_API_KEY"]) delete process.env[name];
             let key;
             try {
               key = createPrivateKey(pem);
             } finally {
               pem.fill(0);
             }
-            if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails.namedCurve !== "prime256v1" ||
-                !keyId || !issuer) throw new Error();
+            requireCondition(keyId && issuer && key.asymmetricKeyType === "ec" &&
+              key.asymmetricKeyDetails.namedCurve === "prime256v1", "credential_shape");
+
             async function get(stage, path) {
               const now = Math.floor(Date.now() / 1000);
-              const meta = { alg: "ES256", kid: keyId, typ: "JWT" };
-              const claims = { iss: issuer, aud: "appstoreconnect-v1", iat: now, exp: now + 120, scope: [`GET ${path}`] };
-              const message = `${encode(meta)}.${encode(claims)}`;
-              const signature = sign("sha256", Buffer.from(message),
+              const unsigned = `${encode({ alg: "ES256", kid: keyId, typ: "JWT" })}.` +
+                encode({ iss: issuer, aud: "appstoreconnect-v1", iat: now, exp: now + 120, scope: [`GET ${path}`] });
+              const signature = sign("sha256", Buffer.from(unsigned),
                 { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
               const response = await fetch("https://api.appstoreconnect.apple.com" + path, {
                 method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
-                headers: { Authorization: `Bearer ${message}.${signature}` },
+                headers: { Authorization: `Bearer ${unsigned}.${signature}` },
               });
-              console.log(`asc_audit_http stage=${stage} status=${response.status}`);
+              console.log(`keeper_asc_http stage=${stage} status=${response.status}`);
+              const body = await response.json().catch(() => null);
               if (!response.ok) {
-                const error = await response.json().catch(() => null);
-                const codes = Array.isArray(error?.errors) ? error.errors.map(item => item.code)
+                const codes = Array.isArray(body?.errors) ? body.errors.map(row => row.code)
                   .filter(code => typeof code === "string" && /^[A-Z_][A-Z0-9_.-]{1,80}$/.test(code)) : [];
-                console.log(`asc_audit_error stage=${stage} codes=${codes.slice(0, 8).join(",") || "none"}`);
-                if (response.status === 404) return { data: null };
+                console.log(`keeper_asc_error stage=${stage} codes=${[...new Set(codes)].slice(0, 6).join(",") || "none"}`);
                 throw new Error();
               }
-              return response.json();
+              return body;
             }
-            const exactApp = (await get("app", `${app}?fields[apps]=bundleId,primaryLocale`)).data;
-            if (exactApp?.id !== appId || exactApp.attributes?.bundleId !== "com.bithyve.tribe") throw new Error();
+            const app = (await get("exact_app", `${appPath}?fields[apps]=bundleId`))?.data;
+            requireCondition(app?.type === "apps" && app.id === APP_ID && app.attributes?.bundleId === BUNDLE, "exact_app");
+            console.log("keeper_asc_exact_app=true");
 
-            async function declaration(label, id) {
-              const r = await get(`declaration_${label}`, `/v1/builds/${ID(id)}/appEncryptionDeclaration` +
-                `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}`);
-              if (r.data != null && r.data.type !== "appEncryptionDeclarations") throw new Error();
-              console.log(`asc_audit_encryption_build ${JSON.stringify({ build: label,
-                linked: r.data != null, declaration: r.data ? describe(r.data.attributes, declarationFields) : null })}`);
-            }
-            async function builds() {
-              const versions = exactList(await get("versions", `${app}/appStoreVersions?filter[platform]=IOS` +
-                "&filter[versionString]=0.6.4,0.6.5&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=4"),
+            async function readRelease() {
+              const matches = rows(await get("store_version", `${appPath}/appStoreVersions?filter[platform]=IOS` +
+                `&filter[versionString]=${VERSION}&fields[appStoreVersions]=platform,versionString,appVersionState&limit=3`),
                 "appStoreVersions");
-              for (const [version, code] of [["0.6.4", "307"], ["0.6.5", "308"]]) {
-                const selected = versions.filter(r => r.attributes?.platform === "IOS" && r.attributes?.versionString === version);
-                if (selected.length !== 1) throw new Error();
-                const row = selected[0];
-                console.log(`asc_audit_store_version ${JSON.stringify({ version,
-                  state: safe(row.attributes.appVersionState), releaseType: safe(row.attributes.releaseType) })}`);
-                const build = (await get(`build_${code}`, `/v1/appStoreVersions/${ID(row.id)}/build` +
-                  "?fields[builds]=version,usesNonExemptEncryption,processingState")).data;
-                if (build?.type !== "builds" || build.attributes?.version !== code) throw new Error();
-                console.log(`asc_audit_build ${JSON.stringify({ version, code,
-                  nonExempt: safe(build.attributes.usesNonExemptEncryption), processing: safe(build.attributes.processingState) })}`);
-                await declaration(code, build.id);
-              }
+              const release = matches[0];
+              requireCondition(matches.length === 1 && release.attributes?.platform === "IOS" &&
+                release.attributes?.versionString === VERSION &&
+                releaseStates.has(release.attributes?.appVersionState), "live_ios_version");
+              console.log(`keeper_asc_live_version=${VERSION} state=${release.attributes.appVersionState}`);
+              const buildResponse = await get("attached_build", `/v1/appStoreVersions/${identifier(release.id)}/build` +
+                "?fields[builds]=version,processingState,usesNonExemptEncryption");
+              const build = buildResponse?.data;
+              requireCondition(build?.type === "builds" && /^[0-9.]{1,18}$/.test(build.attributes?.version ?? "") &&
+                build.attributes?.processingState === "VALID", "attached_valid_build");
+              console.log(`keeper_asc_build version=${build.attributes.version} state=VALID usesNonExemptEncryption=${
+                booleanOrNull(build.attributes.usesNonExemptEncryption)}`);
+              const linked = (await get("build_declaration", `/v1/builds/${identifier(build.id)}/appEncryptionDeclaration` +
+                `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}`))?.data;
+              console.log(`keeper_asc_build_declaration_linked=${linked != null}`);
+              console.log(`keeper_asc_build_declaration=${JSON.stringify(declared(linked))}`);
             }
-            async function appDeclarations() {
-              const fields = `fields[appEncryptionDeclarations]=${declarationFields.join(",")}`;
-              const possible = await Promise.allSettled([
-                get("app_declarations_direct", `${app}/appEncryptionDeclarations?${fields}&limit=25`),
-                get("app_declarations_filter", `/v1/appEncryptionDeclarations?filter[app]=${appId}&${fields}&limit=25`),
-                get("app_declarations_linkage", `${app}/relationships/appEncryptionDeclarations?limit=25`),
-              ]);
-              const distinct = new Map();
-              for (const [index, item] of possible.entries()) {
-                if (item.status !== "fulfilled" || item.value?.data == null) continue;
-                const rows = exactList(item.value, "appEncryptionDeclarations");
-                console.log(`asc_audit_declaration_route_count route=${["direct", "filter", "linkage"][index]} count=${rows.length}`);
-                for (const row of rows) distinct.set(ID(row.id), row.attributes ?? distinct.get(row.id));
-              }
-              console.log(`asc_audit_visible_app_declarations_count=${distinct.size}`);
-              for (const [id, fieldsFromList] of distinct.entries()) {
-                const current = fieldsFromList ?? (await get("app_declaration_record", `/v1/appEncryptionDeclarations/${id}?${fields}`)).data?.attributes;
-                if (current) console.log(`asc_audit_app_declaration ${JSON.stringify(describe(current, declarationFields))}`);
-              }
+
+            async function readDeclarations() {
+              const declarations = rows(await get("app_declarations", `/v1/appEncryptionDeclarations?filter[app]=${APP_ID}` +
+                `&fields[appEncryptionDeclarations]=${declarationFields.join(",")}&limit=50`), "appEncryptionDeclarations");
+              const entries = declarations.map(declared);
+              console.log(`keeper_asc_app_declarations_count=${entries.length}`);
+              console.log(`keeper_asc_approved_france_count=${entries.filter(entry => entry.availableOnFrenchStore === true &&
+                entry.appEncryptionDeclarationState === "APPROVED").length}`);
+              for (const entry of entries) console.log(`keeper_asc_app_declaration=${JSON.stringify(entry)}`);
             }
-            async function age() {
-              const ratingFields = ["state", "appStoreState", "appStoreAgeRating", "brazilAgeRatingV2", "franceAgeRating"];
-              const infos = exactList(await get("app_infos", `${app}/appInfos?fields[appInfos]=${ratingFields.join(",")}&limit=20`),
-                "appInfos");
-              console.log(`asc_audit_app_info_count=${infos.length}`);
-              for (const info of infos) {
-                const fields = describe(info.attributes, ratingFields);
-                console.log(`asc_audit_app_info ${JSON.stringify(fields)}`);
-                const r = await get("age_declaration", `/v1/appInfos/${ID(info.id)}/ageRatingDeclaration` +
-                  `?fields[ageRatingDeclarations]=${enumFields.join(",")}`);
-                if (r.data?.type !== "ageRatingDeclarations") {
-                  console.log(`asc_audit_age_declaration_missing state=${fields.state ?? fields.appStoreState ?? "unknown"}`);
-                  continue;
-                }
-                const values = describe(r.data.attributes, enumFields);
-                console.log(`asc_audit_age_declaration ${JSON.stringify({ state: fields.state ?? fields.appStoreState,
-                  missing: enumFields.filter(k => values[k] === null), values })}`);
-              }
-            }
-            async function reviews() {
-              const versions = exactList(await get("review_versions", `${app}/appStoreVersions?filter[platform]=IOS` +
-                "&filter[versionString]=0.6.4,0.6.5&fields[appStoreVersions]=platform,versionString&limit=4"),
-                "appStoreVersions");
-              if (versions.length !== 2 || !["0.6.4", "0.6.5"].every(version => versions.some(row =>
-                row.attributes?.platform === "IOS" && row.attributes?.versionString === version))) throw new Error();
-              const versionName = reference => reference == null ? "absent" :
-                reference.type !== "appStoreVersions" ? "other_type" :
-                reference.id == null || reference.id === "null" || reference.id === "" ? "empty_id" :
-                versions.find(version => version.id === reference.id)?.attributes?.versionString ?? "other_version";
-              const activeStates = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING";
-              const data = exactList(await get("review_inventory", `${app}/reviewSubmissions?filter[platform]=IOS&filter[state]=${activeStates}` +
-                "&fields[reviewSubmissions]=platform,state,submittedDate,app,appStoreVersionForReview&include=app,appStoreVersionForReview" +
-                "&fields[appStoreVersions]=versionString&fields[apps]=bundleId&limit=20"), "reviewSubmissions");
-              console.log(`asc_audit_active_review_count=${data.length}`);
-              for (const row of data) {
-                const itemsResponse = await get("review_items", `/v1/reviewSubmissions/${ID(row.id)}/items` +
-                  "?fields[reviewSubmissionItems]=state,appStoreVersion&include=appStoreVersion" +
-                  "&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=20");
-                const items = exactList(itemsResponse, "reviewSubmissionItems");
-                const included = Array.isArray(itemsResponse.included) ? itemsResponse.included : [];
-                console.log(`asc_audit_review ${JSON.stringify({ state: safe(row.attributes?.state),
-                  platform: safe(row.attributes?.platform), submitted: row.attributes?.submittedDate != null,
-                  exactApp: row.relationships?.app?.data?.id === appId, items: items.length,
-                  linkedVersion: versionName(row.relationships?.appStoreVersionForReview?.data),
-                  itemVersions: items.map(item => versionName(item.relationships?.appStoreVersion?.data)),
-                  itemStates: items.map(item => safe(item.attributes?.state)),
-                  includedVersions: included.filter(value => value.type === "appStoreVersions").map(versionName) })}`);
-              }
-            }
-            const results = await Promise.allSettled([appDeclarations(), builds(), age(), reviews()]);
-            for (const [index, result] of results.entries()) {
-              const stage = ["app_declarations", "builds", "age", "reviews"][index];
-              console.log(`asc_audit_result stage=${stage} status=${result.status}`);
-              if (result.status === "rejected") process.exitCode = 1;
+            const outcome = await Promise.allSettled([readRelease(), readDeclarations()]);
+            for (const [index, entry] of outcome.entries()) {
+              console.log(`keeper_asc_result stage=${["read_release", "read_declarations"][index]} status=${entry.status}`);
+              if (entry.status !== "fulfilled") process.exitCode = 1;
             }
           }
-          run().catch(() => { console.log("asc_audit_bootstrap_failed=true"); process.exitCode = 1; });
+          run().catch(() => {
+            console.log("keeper_asc_bootstrap_or_app_access_failed=true");
+            process.exitCode = 1;
+          });
           NODE
