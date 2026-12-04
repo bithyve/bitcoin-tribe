@@ -31,7 +31,7 @@ def verify(product, build):
         for line in link_map:
             if line.startswith('# Sections:'):
                 break
-            if re.match(r'^\[\s*\d+\]', line) and re.search(r'/(?:lib)?rgb_libffi\.a\(', line, re.I):
+            if re.match(r'^\[\s*\d+\]', line) and re.search(r'/(?:rgb_libffi\.framework/rgb_libffi|(?:lib)?rgb_libffi\.a)\(', line, re.I):
                 native_members += 1
     if not native_members:
         raise ValueError

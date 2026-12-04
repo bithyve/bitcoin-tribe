@@ -31,13 +31,18 @@ shopt -s nullglob
 products=("$work/Tribe.xcarchive/Products/Applications/"*.app)
 test "${#products[@]}" -eq 1 || fail_validation application_inventory
 product="${products[0]}"
-python3 "$tooling/verify-ios-309-archive.py" "$product" "$work/xcode-build" ||
-  fail_validation bundle_hermes_or_rgb
+verified=true
+if ! python3 "$tooling/verify-ios-309-archive.py" "$product" "$work/xcode-build"; then
+  verified=false
+  echo 'ios_failed_stage=unsigned_archive_validation ios_failure_class=bundle_hermes_or_rgb'
+fi
 executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$product/Info.plist" 2>/dev/null)" ||
   fail_validation executable_name
 test "$(xcrun lipo -archs "$product/$executable" 2>/dev/null)" = arm64 ||
   fail_validation executable_architecture
 test ! -e "$product/embedded.mobileprovision" || fail_validation unexpected_provisioning_profile
-echo 'com.bithyve.tribe 0.6.5 (309) unsigned ARM64 archive verified'
+printf 'ios_309_unsigned_arm64_archive_locally_verified=%s\n' "$verified"
 tar -czf "$work/Tribe.xcarchive.tar.gz" -C "$work" Tribe.xcarchive || fail_validation archive_packaging
 python3 "$tooling/stage.py" seal ios-archive "$work/Tribe.xcarchive.tar.gz" "$openssl"
+printf 'archive_ready=true\n' >> "$GITHUB_OUTPUT"
+test "$verified" = true

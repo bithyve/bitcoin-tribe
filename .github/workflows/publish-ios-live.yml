@@ -126,6 +126,7 @@ jobs:
         run: bash qa-tools/ci/tribe-build/compile-ios-unsigned.sh app
 
       - name: Transfer encrypted unsigned archive only
+        if: ${{ !cancelled() && steps.compiled_ios.outputs.archive_ready == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tribe-309-ios-archive-encrypted
