@@ -1,192 +1,159 @@
-name: QA only - Read Tribe App Store Connect access
+name: Read Bitcoin Tribe iOS 308 App Store readiness
 
-'on':
-  workflow_dispatch:
+on:
+  push:
+    branches: [qa/tribe-ios-declarations-readonly-308]
 
 permissions: {}
 
 jobs:
-  app-access:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-store-readonly-308' }}
+  read:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Inspect Bitcoin Tribe iOS 308 declarations and ratings read only'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
-      - name: Check current Tribe app and build metadata
+      - name: Read declarations, pending review and published age rating
         shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
+          set -euo pipefail
           node <<'NODE'
           const { createPrivateKey, sign } = require("node:crypto");
-          const HOST = "https://api.appstoreconnect.apple.com";
-          const BUNDLE_ID = "com.bithyve.tribe";
-          const STORE_VERSION = "0.6.5";
-          const VERSION_STATES = new Set([
-            "ACCEPTED", "DEVELOPER_REJECTED", "IN_REVIEW", "INVALID_BINARY", "METADATA_REJECTED",
-            "PENDING_APPLE_RELEASE", "PENDING_DEVELOPER_RELEASE", "PREPARE_FOR_SUBMISSION",
-            "PROCESSING_FOR_DISTRIBUTION", "READY_FOR_DISTRIBUTION", "READY_FOR_REVIEW", "REJECTED",
-            "REPLACED_WITH_NEW_VERSION", "WAITING_FOR_EXPORT_COMPLIANCE", "WAITING_FOR_REVIEW",
-          ]);
-          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-          const status = (stage, code) => console.log(`asc_${stage}_http=${code}`);
-
-          function get(resource, key, keyId, issuer) {
-            const now = Math.floor(Date.now() / 1000);
-            const header = { alg: "ES256", kid: keyId, typ: "JWT" };
-            const claims = {
-              iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1",
-              scope: [`GET ${resource}`],
-            };
-            const message = `${encode(header)}.${encode(claims)}`;
-            const signature = sign("sha256", Buffer.from(message), {
-              key, dsaEncoding: "ieee-p1363",
-            }).toString("base64url");
-            return fetch(HOST + resource, {
-              method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
-              headers: { Authorization: `Bearer ${message}.${signature}` },
-            });
-          }
-
-          async function relationship(resource, kind, request) {
-            let http = "unavailable";
+          const appId = "6667112050";
+          const app = `/v1/apps/${appId}`;
+          const safe = value => typeof value === "boolean" || typeof value === "number" ||
+            (typeof value === "string" && /^[A-Za-z0-9_+.-]{1,50}$/.test(value)) ? value : null;
+          const enumFields = [
+            "advertising", "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships",
+            "gambling", "gamblingSimulated", "gunsOrOtherWeapons", "healthOrWellnessTopics", "kidsAgeBand",
+            "lootBox", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls", "profanityOrCrudeHumor",
+            "ageAssurance", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
+            "socialMedia", "socialMediaAgeRestricted", "horrorOrFearThemes", "matureOrSuggestiveThemes",
+            "unrestrictedWebAccess", "userGeneratedContent", "violenceCartoonOrFantasy",
+            "violenceRealisticProlongedGraphicOrSadistic", "violenceRealistic", "ageRatingOverride", "ageRatingOverrideV2",
+          ];
+          const declarationFields = [
+            "platform", "usesEncryption", "exempt", "containsProprietaryCryptography", "containsThirdPartyCryptography",
+            "availableOnFrenchStore", "appEncryptionDeclarationState",
+          ];
+          const describe = (object, keys) => Object.fromEntries(keys.map(k => [k, safe(object?.[k])]));
+          const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+          const ID = value => {
+            if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(value)) throw new Error();
+            return value;
+          };
+          const exactList = (doc, type) => {
+            if (!Array.isArray(doc?.data) || doc.links?.next != null || doc.data.some(r => r.type !== type)) throw new Error();
+            return doc.data;
+          };
+          async function run() {
+            const keyId = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
+            const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
+            const encoded = process.env.APP_STORE_CONNECT_API_KEY;
+            for (const k of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID", "APP_STORE_CONNECT_ISSUER_ID",
+              "APP_STORE_CONNECT_API_KEY"]) delete process.env[k];
+            const pem = Buffer.from(encoded ?? "", "base64");
+            let key;
             try {
-              const response = await request(resource);
-              http = response.status;
-              if (http !== 200) {
+              key = createPrivateKey(pem);
+            } finally {
+              pem.fill(0);
+            }
+            if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails.namedCurve !== "prime256v1" ||
+                !keyId || !issuer) throw new Error();
+            async function get(stage, path) {
+              const now = Math.floor(Date.now() / 1000);
+              const meta = { alg: "ES256", kid: keyId, typ: "JWT" };
+              const claims = { iss: issuer, aud: "appstoreconnect-v1", iat: now, exp: now + 120, scope: [`GET ${path}`] };
+              const message = `${encode(meta)}.${encode(claims)}`;
+              const signature = sign("sha256", Buffer.from(message),
+                { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
+              const response = await fetch("https://api.appstoreconnect.apple.com" + path, {
+                method: "GET", redirect: "error", signal: AbortSignal.timeout(15000),
+                headers: { Authorization: `Bearer ${message}.${signature}` },
+              });
+              console.log(`asc_audit_http stage=${stage} status=${response.status}`);
+              if (!response.ok) {
                 await response.body?.cancel();
-                return { http, exists: "unknown" };
+                if (response.status === 404) return { data: null };
+                throw new Error();
               }
-              const { data } = await response.json();
-              if (kind === "appStoreReviewDetails") {
-                return { http, exists: data === null ? false : data?.type === kind ? true : "unknown" };
+              return response.json();
+            }
+            const exactApp = (await get("app", `${app}?fields[apps]=bundleId,primaryLocale`)).data;
+            if (exactApp?.id !== appId || exactApp.attributes?.bundleId !== "com.bithyve.tribe") throw new Error();
+
+            async function declaration(label, id) {
+              const r = await get(`declaration_${label}`, `/v1/builds/${ID(id)}/appEncryptionDeclaration` +
+                `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}`);
+              if (r.data != null && r.data.type !== "appEncryptionDeclarations") throw new Error();
+              console.log(`asc_audit_encryption_build ${JSON.stringify({ build: label,
+                linked: r.data != null, declaration: r.data ? describe(r.data.attributes, declarationFields) : null })}`);
+            }
+            async function builds() {
+              const versions = exactList(await get("versions", `${app}/appStoreVersions?filter[platform]=IOS` +
+                "&filter[versionString]=0.6.4,0.6.5&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=4"),
+                "appStoreVersions");
+              for (const [version, code] of [["0.6.4", "307"], ["0.6.5", "308"]]) {
+                const selected = versions.filter(r => r.attributes?.platform === "IOS" && r.attributes?.versionString === version);
+                if (selected.length !== 1) throw new Error();
+                const row = selected[0];
+                console.log(`asc_audit_store_version ${JSON.stringify({ version,
+                  state: safe(row.attributes.appVersionState), releaseType: safe(row.attributes.releaseType) })}`);
+                const build = (await get(`build_${code}`, `/v1/appStoreVersions/${ID(row.id)}/build` +
+                  "?fields[builds]=version,usesNonExemptEncryption,processingState")).data;
+                if (build?.type !== "builds" || build.attributes?.version !== code) throw new Error();
+                console.log(`asc_audit_build ${JSON.stringify({ version, code,
+                  nonExempt: safe(build.attributes.usesNonExemptEncryption), processing: safe(build.attributes.processingState) })}`);
+                await declaration(code, build.id);
               }
-              if (Array.isArray(data) && data.every((row) => row?.type === kind)) {
-                return { http, exists: data.length > 0 };
+            }
+            async function appDeclarations() {
+              const items = exactList(await get("app_declarations", `${app}/appEncryptionDeclarations` +
+                `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}&limit=25`), "appEncryptionDeclarations");
+              console.log(`asc_audit_app_declarations_count=${items.length}`);
+              for (const row of items) console.log(`asc_audit_app_declaration ${JSON.stringify(describe(row.attributes, declarationFields))}`);
+            }
+            async function age() {
+              const ratingFields = ["state", "appStoreState", "appStoreAgeRating", "brazilAgeRatingV2", "franceAgeRating"];
+              const infos = exactList(await get("app_infos", `${app}/appInfos?fields[appInfos]=${ratingFields.join(",")}&limit=20`),
+                "appInfos");
+              console.log(`asc_audit_app_info_count=${infos.length}`);
+              for (const info of infos) {
+                const fields = describe(info.attributes, ratingFields);
+                console.log(`asc_audit_app_info ${JSON.stringify(fields)}`);
+                const r = await get("age_declaration", `/v1/appInfos/${ID(info.id)}/ageRatingDeclaration` +
+                  `?fields[ageRatingDeclarations]=${enumFields.join(",")}`);
+                if (r.data?.type !== "ageRatingDeclarations") {
+                  console.log(`asc_audit_age_declaration_missing state=${fields.state ?? fields.appStoreState ?? "unknown"}`);
+                  continue;
+                }
+                const values = describe(r.data.attributes, enumFields);
+                console.log(`asc_audit_age_declaration ${JSON.stringify({ state: fields.state ?? fields.appStoreState,
+                  missing: enumFields.filter(k => values[k] === null), values })}`);
               }
-              return { http, exists: "unknown" };
-            } catch {
-              return { http, exists: "unknown" };
+            }
+            async function reviews() {
+              const activeStates = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING";
+              const data = exactList(await get("review_inventory", `${app}/reviewSubmissions?filter[platform]=IOS&filter[state]=${activeStates}` +
+                "&fields[reviewSubmissions]=platform,state,appStoreVersionForReview&include=appStoreVersionForReview&limit=20"), "reviewSubmissions");
+              console.log(`asc_audit_active_review_count=${data.length}`);
+              for (const row of data) {
+                const items = exactList(await get("review_items", `/v1/reviewSubmissions/${ID(row.id)}/items` +
+                  "?fields[reviewSubmissionItems]=appStoreVersion&limit=20"), "reviewSubmissionItems");
+                console.log(`asc_audit_review ${JSON.stringify({ state: safe(row.attributes?.state),
+                  items: items.length, linkedVersion: row.relationships?.appStoreVersionForReview?.data != null })}`);
+              }
+            }
+            const results = await Promise.allSettled([appDeclarations(), builds(), age(), reviews()]);
+            for (const [index, result] of results.entries()) {
+              const stage = ["app_declarations", "builds", "age", "reviews"][index];
+              console.log(`asc_audit_result stage=${stage} status=${result.status}`);
+              if (result.status === "rejected") process.exitCode = 1;
             }
           }
-
-          async function check() {
-            let stage = "credential";
-            try {
-              const keyId = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
-              const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
-              const encoded = process.env.APP_STORE_CONNECT_API_KEY;
-              for (const name of ["FASTLANE_APP_STORE_CONNECT_API_KEY_ID",
-                "APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_API_KEY"]) {
-                delete process.env[name];
-              }
-              if (!keyId || !issuer || !encoded) throw new Error();
-              const pem = Buffer.from(encoded, "base64");
-              let key;
-              try {
-                key = createPrivateKey(pem);
-              } finally {
-                pem.fill(0);
-              }
-              if (key.asymmetricKeyType !== "ec" ||
-                  key.asymmetricKeyDetails.namedCurve !== "prime256v1") {
-                throw new Error();
-              }
-
-              stage = "app";
-              const appResource = `/v1/apps?filter[bundleId]=${BUNDLE_ID}&fields[apps]=bundleId&limit=2`;
-              const apps = await get(appResource, key, keyId, issuer);
-              status(stage, apps.status);
-              if (apps.status !== 200) {
-                await apps.body?.cancel();
-                return false;
-              }
-              const document = await apps.json();
-              const matches = document?.data;
-              const isArray = Array.isArray(matches);
-              console.log(`asc_app_data_array=${isArray}`);
-              const rows = isArray ? matches : [];
-              const appsCount = rows.filter((row) => row?.type === "apps").length;
-              const bundleFields = rows.filter((row) => typeof row?.attributes?.bundleId === "string").length;
-              const exactBundles = rows.filter((row) => row?.attributes?.bundleId === BUNDLE_ID).length;
-              const exactRows = rows.filter((row) => row?.type === "apps" &&
-                row.attributes?.bundleId === BUNDLE_ID && typeof row.id === "string" &&
-                /^[A-Za-z0-9_-]+$/.test(row.id));
-              console.log(`asc_app_records=${rows.length}`);
-              console.log(`asc_app_type_apps_records=${appsCount}`);
-              console.log(`asc_app_bundle_id_fields=${bundleFields}`);
-              console.log(`asc_app_exact_bundle_id_records=${exactBundles}`);
-              console.log(`asc_app_exact_match=${exactRows.length === 1}`);
-              if (exactRows.length !== 1) return false;
-
-              stage = "build_308";
-              const buildsResource = `/v1/builds?filter[app]=${exactRows[0].id}` +
-                "&filter[version]=308&filter[preReleaseVersion.version]=0.6.5" +
-                "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version&limit=2";
-              const builds = await get(buildsResource, key, keyId, issuer);
-              status(stage, builds.status);
-              if (builds.status !== 200) {
-                await builds.body?.cancel();
-                return false;
-              }
-              const { data } = await builds.json();
-              if (!Array.isArray(data) || data.some((build) =>
-                build.type !== "builds" || build.attributes?.version !== "308")) {
-                throw new Error();
-              }
-              console.log(`asc_build_308_visible=${data.length > 0}`);
-
-              stage = "store_version";
-              const request = (resource) => get(resource, key, keyId, issuer);
-              const versionResource = `/v1/apps/${exactRows[0].id}/appStoreVersions` +
-                `?filter[platform]=IOS&filter[versionString]=${STORE_VERSION}` +
-                "&fields[appStoreVersions]=platform,versionString,appVersionState&limit=2";
-              const versions = await request(versionResource);
-              status(stage, versions.status);
-              if (versions.status !== 200) {
-                await versions.body?.cancel();
-                return false;
-              }
-              const versionDocument = await versions.json();
-              if (!Array.isArray(versionDocument?.data)) throw new Error();
-              const exactVersions = versionDocument.data.filter((entry) =>
-                entry?.type === "appStoreVersions" && entry.attributes?.platform === "IOS" &&
-                entry.attributes?.versionString === STORE_VERSION);
-              const pageComplete = versionDocument.links?.next == null;
-              console.log(`asc_store_version_exact_count=${exactVersions.length}`);
-              console.log(`asc_store_version_page_complete=${pageComplete}`);
-              if (!pageComplete || exactVersions.length > 1) {
-                console.log("asc_store_version_state=AMBIGUOUS");
-                return false;
-              }
-              if (exactVersions.length === 0) {
-                console.log("asc_store_version_state=ABSENT");
-                return true;
-              }
-
-              const [version] = exactVersions;
-              const providedState = version.attributes.appVersionState;
-              const state = VERSION_STATES.has(providedState) ? providedState : "UNKNOWN";
-              console.log(`asc_store_version_state=${state}`);
-              if (typeof version.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(version.id)) {
-                throw new Error();
-              }
-              const relationshipPath = `/v1/appStoreVersions/${version.id}/relationships`;
-              const [review, locale] = await Promise.all([
-                relationship(`${relationshipPath}/appStoreReviewDetail`, "appStoreReviewDetails", request),
-                relationship(`${relationshipPath}/appStoreVersionLocalizations?limit=1`, "appStoreVersionLocalizations", request),
-              ]);
-              status("store_review_detail", review.http);
-              console.log(`asc_store_review_detail_exists=${review.exists}`);
-              status("store_localization", locale.http);
-              console.log(`asc_store_localization_exists=${locale.exists}`);
-              return state !== "UNKNOWN";
-            } catch {
-              console.error(`asc_${stage}_diagnostic_error`);
-              return false;
-            }
-          }
-
-          check().then((passed) => { process.exitCode = passed ? 0 : 1; });
+          run().catch(() => { console.log("asc_audit_bootstrap_failed=true"); process.exitCode = 1; });
           NODE
