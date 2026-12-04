@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Inspect Bitcoin Tribe iOS 308 declarations and ratings read only'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Inspect Bitcoin Tribe 308 draft association read only'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -154,15 +154,28 @@ jobs:
               }
             }
             async function reviews() {
+              const versions = exactList(await get("review_versions", `${app}/appStoreVersions?filter[platform]=IOS` +
+                "&filter[versionString]=0.6.4,0.6.5&fields[appStoreVersions]=platform,versionString&limit=4"),
+                "appStoreVersions");
+              if (versions.length !== 2 || !["0.6.4", "0.6.5"].every(version => versions.some(row =>
+                row.attributes?.platform === "IOS" && row.attributes?.versionString === version))) throw new Error();
+              const versionName = reference => reference == null ? "absent" :
+                reference.type !== "appStoreVersions" ? "other_type" :
+                reference.id == null || reference.id === "null" || reference.id === "" ? "empty_id" :
+                versions.find(version => version.id === reference.id)?.attributes?.versionString ?? "other_version";
               const activeStates = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING";
               const data = exactList(await get("review_inventory", `${app}/reviewSubmissions?filter[platform]=IOS&filter[state]=${activeStates}` +
-                "&fields[reviewSubmissions]=platform,state,appStoreVersionForReview&include=appStoreVersionForReview&limit=20"), "reviewSubmissions");
+                "&fields[reviewSubmissions]=platform,state,submittedDate,app,appStoreVersionForReview&include=app,appStoreVersionForReview" +
+                "&fields[appStoreVersions]=versionString&fields[apps]=bundleId&limit=20"), "reviewSubmissions");
               console.log(`asc_audit_active_review_count=${data.length}`);
               for (const row of data) {
                 const items = exactList(await get("review_items", `/v1/reviewSubmissions/${ID(row.id)}/items` +
                   "?fields[reviewSubmissionItems]=appStoreVersion&limit=20"), "reviewSubmissionItems");
                 console.log(`asc_audit_review ${JSON.stringify({ state: safe(row.attributes?.state),
-                  items: items.length, linkedVersion: row.relationships?.appStoreVersionForReview?.data != null })}`);
+                  platform: safe(row.attributes?.platform), submitted: row.attributes?.submittedDate != null,
+                  exactApp: row.relationships?.app?.data?.id === appId, items: items.length,
+                  linkedVersion: versionName(row.relationships?.appStoreVersionForReview?.data),
+                  itemVersions: items.map(item => versionName(item.relationships?.appStoreVersion?.data)) })}`);
               }
             }
             const results = await Promise.allSettled([appDeclarations(), builds(), age(), reviews()]);
