@@ -1,5 +1,7 @@
 {
   "common": {
+    "privacyPolicy": "Privacy Policy",
+    "privacyPolicyOpenError": "Couldn’t open the privacy policy.",
     "next": "Next",
     "cancel": "Cancel",
     "receive": "Receive",

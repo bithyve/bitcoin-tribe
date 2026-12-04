@@ -3,6 +3,9 @@ import { Alert, Platform, StyleSheet } from 'react-native';
 import { useTheme } from 'react-native-paper';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import ScreenContainer from 'src/components/ScreenContainer';
+import AppTouchable from 'src/components/AppTouchable';
+import Toast from 'src/components/Toast';
+import { openPrivacyPolicy } from 'src/utils/OpenLink';
 import OptionCard from 'src/components/OptionCard';
 import IconWallet from 'src/assets/images/icon_wallet1.svg';
 import IconWalletLight from 'src/assets/images/icon_wallet1_light.svg';
@@ -22,7 +25,7 @@ import * as bitcoinJS from 'bitcoinjs-lib';
 
 function WalletSetupOption({ navigation }) {
   const { translations } = useContext(LocalizationContext);
-  const { onBoarding } = translations;
+  const { common, onBoarding } = translations;
 
   const [isThemeDark] = useMMKVBoolean(Keys.THEME_MODE);
   const theme: AppTheme = useTheme();
@@ -80,6 +83,19 @@ function WalletSetupOption({ navigation }) {
         style={styles.optionCardStyle}
       />
 
+      <AppTouchable
+        accessibilityRole="link"
+        onPress={() => {
+          openPrivacyPolicy().catch(() =>
+            Toast(common.privacyPolicyOpenError, true),
+          );
+        }}
+        style={styles.privacyPolicyLink}>
+        <AppText variant="body1" style={styles.privacyPolicyText}>
+          {common.privacyPolicy}
+        </AppText>
+      </AppTouchable>
+
       <ResponsePopupContainer
         visible={visible}
         enableClose={true}
@@ -104,6 +120,15 @@ const getStyles = (theme: AppTheme) =>
       color: theme.colors.headingColor,
       marginTop: Platform.OS === 'ios' ? hp(35) : hp(50),
       marginBottom: hp(20),
+    },
+    privacyPolicyLink: {
+      alignSelf: 'center',
+      justifyContent: 'center',
+      minHeight: 48,
+    },
+    privacyPolicyText: {
+      color: theme.colors.headingColor,
+      textDecorationLine: 'underline',
     },
     optionCardStyle: {
       paddingHorizontal: hp(20),

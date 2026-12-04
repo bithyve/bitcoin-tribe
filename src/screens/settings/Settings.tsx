@@ -51,6 +51,7 @@ import SettingMenuItem from './components/SettingMenuItem';
 import { Keys, Storage } from 'src/storage';
 import PinMethod from 'src/models/enums/PinMethod';
 import Toast from 'src/components/Toast';
+import { openPrivacyPolicy } from 'src/utils/OpenLink';
 import * as SecureStore from 'src/storage/secure-store';
 import { AppContext } from 'src/contexts/AppContext';
 import { RealmSchema } from 'src/storage/enum';
@@ -330,6 +331,17 @@ function SettingsScreen({ navigation }) {
       title: settings.appInfo,
       icon: isThemeDark ? <IconAppInfo /> : <IconAppInfoLight />,
       onPress: () => navigation.navigate(NavigationRoutes.APPINFO),
+    },
+    {
+      id: 2,
+      title: common.privacyPolicy,
+      icon: isThemeDark ? <IconAppInfo /> : <IconAppInfoLight />,
+      accessibilityRole: 'link',
+      onPress: () => {
+        openPrivacyPolicy().catch(() =>
+          Toast(common.privacyPolicyOpenError, true),
+        );
+      },
     },
     // TO DO - will implement node setting functionality. This commented temporarily
     // {

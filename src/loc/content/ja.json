@@ -1,5 +1,7 @@
 {
   "common": {
+    "privacyPolicy": "プライバシーポリシー",
+    "privacyPolicyOpenError": "プライバシーポリシーを開けませんでした。",
     "next": "次へ",
     "cancel": "キャンセル",
     "receive": "受信",

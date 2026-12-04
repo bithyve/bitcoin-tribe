@@ -1,5 +1,7 @@
 {
   "common": {
+    "privacyPolicy": "गोपनीयता नीति",
+    "privacyPolicyOpenError": "गोपनीयता नीति नहीं खुल सकी।",
     "next": "अगला",
     "cancel": "रद्द करें",
     "receive": "प्राप्त करें",

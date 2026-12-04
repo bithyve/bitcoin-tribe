@@ -1,5 +1,7 @@
 {
   "common": {
+    "privacyPolicy": "Política de privacidad",
+    "privacyPolicyOpenError": "No se pudo abrir la política de privacidad.",
     "next": "Siguiente",
     "cancel": "Cancelar",
     "receive": "Recibir",

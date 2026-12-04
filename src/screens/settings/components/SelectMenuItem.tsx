@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import type { AccessibilityRole } from 'react-native';
 import { useTheme, Switch } from 'react-native-paper';
 
 import IconArrow from 'src/assets/images/setting_right_icon.svg';
@@ -17,6 +18,7 @@ import { LocalizationContext } from 'src/contexts/LocalizationContext';
 type SelectMenuProps = {
   icon?: React.ReactNode;
   title: string;
+  accessibilityRole?: AccessibilityRole;
   subTitle?: string;
   backColor?: string;
   onPress?: () => void;
@@ -36,6 +38,7 @@ const SelectMenuItem = (props: SelectMenuProps) => {
   const {
     icon,
     title,
+    accessibilityRole,
     subTitle,
     onPress,
     backColor,
@@ -55,7 +58,7 @@ const SelectMenuItem = (props: SelectMenuProps) => {
   const { settings } = translations;
   const styles = getStyles(theme, backColor, backup, lastIndex);
   return (
-    <AppTouchable onPress={onPress}>
+    <AppTouchable onPress={onPress} accessibilityRole={accessibilityRole}>
       <View style={[styles.container, style]}>
         <View style={styles.iconWrapper}>
           {icon}

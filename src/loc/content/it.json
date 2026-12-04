@@ -1,5 +1,7 @@
 {
   "common": {
+    "privacyPolicy": "Informativa sulla privacy",
+    "privacyPolicyOpenError": "Impossibile aprire l’informativa sulla privacy.",
     "next": "Successivo",
     "cancel": "Annulla",
     "receive": "Ricevi",

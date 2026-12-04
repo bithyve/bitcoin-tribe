@@ -40,6 +40,7 @@ function SettingSectionList(props: sectionListProps) {
               title={item.title}
               subTitle={item.subtitle}
               icon={item.icon}
+              accessibilityRole={item.accessibilityRole}
               onPress={item.onPress}
               enableSwitch={item.enableSwitch}
               onValueChange={item.onValueChange}
