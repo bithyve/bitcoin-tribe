@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Inspect Bitcoin Tribe 308 draft association read only'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Verify Bitcoin Tribe 308 draft actor read only'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -168,6 +168,15 @@ jobs:
                 "&fields[reviewSubmissions]=platform,state,submittedDate,app,appStoreVersionForReview&include=app,appStoreVersionForReview" +
                 "&fields[appStoreVersions]=versionString&fields[apps]=bundleId&limit=20"), "reviewSubmissions");
               console.log(`asc_audit_active_review_count=${data.length}`);
+              if (data.length === 1) {
+                const exact = await get("review_actor", `/v1/reviewSubmissions/${ID(data[0].id)}` +
+                  "?fields[reviewSubmissions]=lastUpdatedByActor&include=lastUpdatedByActor&fields[actors]=actorType,apiKeyId");
+                if (exact.data?.type !== "reviewSubmissions" || exact.data?.id !== data[0].id) throw new Error();
+                const actorID = exact.data?.relationships?.lastUpdatedByActor?.data?.id;
+                const actor = exact.included?.find(row => row.type === "actors" && row.id === actorID);
+                console.log(`asc_audit_review_actor ${JSON.stringify({ actorPresent: actor != null,
+                  actorType: safe(actor?.attributes?.actorType), sameWorkflowKey: actor?.attributes?.apiKeyId === keyId })}`);
+              }
               for (const row of data) {
                 const items = exactList(await get("review_items", `/v1/reviewSubmissions/${ID(row.id)}/items` +
                   "?fields[reviewSubmissionItems]=appStoreVersion&limit=20"), "reviewSubmissionItems");
