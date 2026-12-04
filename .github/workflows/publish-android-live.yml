@@ -1,90 +1,113 @@
-name: QA only - Read Tribe Play access
+name: Read production Tribe Firebase settings
 
-'on':
-  workflow_dispatch:
+on:
+  push:
+    branches: [qa/tribe-firebase-readonly-308]
 
 permissions: {}
 
 jobs:
-  app-access:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-store-readonly-308' }}
+  read:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-firebase-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact production Tribe Firebase settings'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Check existing Tribe generated APK metadata
+      - name: Read exact production app registration, Analytics retention and Messaging service status
         shell: bash
         env:
           PLAY_STORE_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
         run: |
+          set -euo pipefail
           node <<'NODE'
           const { createPrivateKey, sign } = require("node:crypto");
           const TOKEN_URL = "https://oauth2.googleapis.com/token";
-          const APK_API = "https://androidpublisher.googleapis.com/androidpublisher/v3" +
-            "/applications/com.bithyve.tribe/generatedApks/";
-          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+          const firebaseBase = "https://firebase.googleapis.com/v1beta1/projects/";
+          // Public Firebase routing identifiers embedded in the signed 308 AAB.
+          const shipped = {"project":"bitcoin-tribe-rgb","app":"1:356352269942:android:bfda16ac0d46ca0aad8957","sender":"356352269942"};
+          const packageName = "com.bithyve.tribe";
+          const firebaseAppPath = `projects/${shipped.project}/androidApps/${shipped.app}`;
+          const keepPeriod = value => typeof value === "string" && /^(?:TWO|FOURTEEN|TWENTY_SIX|THIRTY_EIGHT|FIFTY)_MONTHS$/.test(value);
+          const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
           const request = (url, options) => fetch(url, {
             ...options, redirect: "error", signal: AbortSignal.timeout(15000),
           });
-          const status = (stage, code) => console.log(`play_${stage}_http=${code}`);
-
-          async function check() {
-            let stage = "credential";
-            try {
-              const secret = process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON;
-              delete process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON;
-              const account = JSON.parse(secret || "{}");
-              if (account.type !== "service_account" || typeof account.client_email !== "string" ||
-                  typeof account.private_key !== "string") {
+          async function jsonResponse(stage, response) {
+            const body = await response.json().catch(() => null);
+            console.log(`tribe_firebase_http stage=${stage} status=${response.status}`);
+            if (response.ok) return body;
+            const safe = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(value);
+            const reasons = [body?.error?.status];
+            for (const detail of Array.isArray(body?.error?.details) ? body.error.details : []) reasons.push(detail.reason);
+            console.log(`tribe_firebase_error stage=${stage} codes=${[...new Set(reasons.filter(safe))].join(",") || "none"}`);
+            throw new Error();
+          }
+          async function run() {
+            const account = JSON.parse(process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON ?? "{}");
+            delete process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON;
+            if (account.type !== "service_account" || typeof account.client_email !== "string" ||
+                typeof account.private_key !== "string") throw new Error();
+            const key = createPrivateKey(account.private_key);
+            const issued = Math.floor(Date.now() / 1000);
+            const scope = [
+              "https://www.googleapis.com/auth/firebase.readonly",
+              "https://www.googleapis.com/auth/analytics.readonly",
+              "https://www.googleapis.com/auth/cloud-platform.read-only",
+            ].join(" ");
+            const assertion = `${encode({ alg: "RS256", typ: "JWT" })}.` +
+              encode({ iss: account.client_email, scope, aud: TOKEN_URL, iat: issued, exp: issued + 300 });
+            const signature = sign("RSA-SHA256", Buffer.from(assertion), key).toString("base64url");
+            const token = (await jsonResponse("oauth", await request(TOKEN_URL, {
+              method: "POST", body: new URLSearchParams({
+                grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${assertion}.${signature}`,
+              }),
+            })))?.access_token;
+            if (typeof token !== "string") throw new Error();
+            async function get(stage, url) {
+              return jsonResponse(stage, await request(url, { method: "GET",
+                headers: { Authorization: `Bearer ${token}` },
+              }));
+            }
+            async function readAnalytics() {
+              const app = await get("firebase_app", firebaseBase + `${shipped.project}/androidApps/${shipped.app}` +
+                "?fields=appId,packageName,projectId,state");
+              if (app?.appId !== shipped.app || app.packageName !== packageName || app.projectId !== shipped.project) {
+                console.log("tribe_firebase_exact_android_app=false");
                 throw new Error();
               }
-              const key = createPrivateKey(account.private_key);
-              if (key.asymmetricKeyType !== "rsa") throw new Error();
-              const now = Math.floor(Date.now() / 1000);
-              const claims = {
-                iss: account.client_email,
-                scope: "https://www.googleapis.com/auth/androidpublisher",
-                aud: TOKEN_URL,
-                iat: now,
-                exp: now + 300,
-              };
-              const message = `${encode({ alg: "RS256", typ: "JWT" })}.${encode(claims)}`;
-              const signature = sign("RSA-SHA256", Buffer.from(message), key).toString("base64url");
-
-              stage = "token";
-              const auth = await request(TOKEN_URL, {
-                method: "POST",
-                headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                body: new URLSearchParams({
-                  grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-                  assertion: `${message}.${signature}`,
-                }),
-              });
-              status(stage, auth.status);
-              if (auth.status !== 200) {
-                await auth.body?.cancel();
-                return false;
-              }
-              const { access_token: token } = await auth.json();
-              if (typeof token !== "string" || !token) throw new Error();
-
-              for (const build of [307, 308]) {
-                stage = `build_${build}`;
-                const response = await request(APK_API + build, {
-                  method: "GET",
-                  headers: { Authorization: `Bearer ${token}` },
-                });
-                status(stage, response.status);
-                await response.body?.cancel();
-                if (response.status !== 200 && !(build === 308 && response.status === 404)) {
-                  return false;
-                }
-              }
-              return true;
-            } catch {
-              console.error(`play_${stage}_diagnostic_error`);
-              return false;
+              console.log("tribe_firebase_exact_android_app=true");
+              const details = await get("analytics_link", firebaseBase + `${shipped.project}/analyticsDetails`);
+              const streams = Array.isArray(details?.streamMappings) ? details.streamMappings : [];
+              const exact = streams.filter(item => item.app === firebaseAppPath ||
+                item.app === `projects/${shipped.sender}/androidApps/${shipped.app}`);
+              const property = details?.analyticsProperty?.id;
+              const match = exact.length === 1 && /^[0-9]{5,20}$/.test(property ?? "");
+              console.log(`tribe_firebase_android_analytics_stream_matches=${match}`);
+              if (!match) throw new Error();
+              const settings = await get("analytics_retention",
+                `https://analyticsadmin.googleapis.com/v1alpha/properties/${property}/dataRetentionSettings` +
+                "?fields=name,eventDataRetention,userDataRetention,resetUserDataOnNewActivity");
+              if (settings?.name !== `properties/${property}/dataRetentionSettings` ||
+                !keepPeriod(settings.eventDataRetention)) throw new Error();
+              console.log(`tribe_firebase_analytics_event_retention=${settings.eventDataRetention}`);
+              console.log(`tribe_firebase_analytics_user_retention=${
+                keepPeriod(settings.userDataRetention) ? settings.userDataRetention : "unavailable"}`);
+              console.log(`tribe_firebase_analytics_reset_on_activity=${
+                typeof settings.resetUserDataOnNewActivity === "boolean" ? settings.resetUserDataOnNewActivity : "unavailable"}`);
+            }
+            async function readMessaging() {
+              const service = await get("fcm_service", `https://serviceusage.googleapis.com/v1/projects/${shipped.sender}` +
+                "/services/fcm.googleapis.com?fields=state");
+              if (!["ENABLED", "DISABLED"].includes(service?.state)) throw new Error();
+              console.log(`tribe_firebase_fcm_service_state=${service.state}`);
+            }
+            const result = await Promise.allSettled([readAnalytics(), readMessaging()]);
+            for (const [index, item] of result.entries()) {
+              console.log(`tribe_firebase_result stage=${["analytics", "fcm"][index]} status=${item.status}`);
+              if (item.status !== "fulfilled") process.exitCode = 1;
             }
           }
-
-          check().then((passed) => { process.exitCode = passed ? 0 : 1; });
+          run().catch(() => {
+            console.log("tribe_firebase_credential_or_transport_failed=true");
+            process.exitCode = 1;
+          });
           NODE
