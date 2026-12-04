@@ -24,7 +24,7 @@ const list = doc => {
 
 const readPlist = [
   'import datetime, hashlib, json, plistlib, sys',
-  'p = plistlib.load(sys.stdin.buffer)',
+  'p = plistlib.loads(sys.stdin.buffer.read())',
   'e = p.get("Entitlements", {})',
   'team = sys.argv[1]',
   'assert team in p.get("TeamIdentifier", [])',
@@ -118,12 +118,13 @@ async function prepare() {
       return { row, bytes, match: decoded.certificate_hashes.length === 1 && decoded.certificate_hashes[0] === localCert,
         pinnedEntitlements: decoded.push && decoded.associated_domains };
     };
-    const matches = active.map(inspect).filter(result => result.match && result.pinnedEntitlements);
+    const matches = active.map(inspect).filter(result => result.match);
     console.log(`ios_profile_existing_active_count=${active.length} matching_local_identity=${matches.length}`);
     require(matches.length <= 1);
     let verified;
     if (matches.length === 1) {
       [verified] = matches;
+      require(verified.pinnedEntitlements);
       console.log('ios_profile_source=existing');
     } else {
       require(!profiles.some(row => row.attributes?.name === profileName));
