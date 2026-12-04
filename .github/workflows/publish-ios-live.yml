@@ -1,14 +1,32 @@
-name: QA only - Check the Tribe iOS distribution credential
+name: QA only - Read Tribe iOS build 309 and distribution credentials
 
 'on':
-  workflow_dispatch:
+  push:
+    branches: [qa/tribe-signing-credentials-309]
 
 permissions:
   contents: read
 
 jobs:
+  build-number-and-profiles:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-309' && github.event_name == 'push' && github.event.head_commit.message == 'Check exact Tribe iOS 309 build number and signing credentials'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check out the reviewed read-only check
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read exact build number and provisioning state
+        env:
+          FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: node ci/tribe-signing/check-ios-309.mjs
+
   credential-check:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-308' }}
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signing-credentials-309' && github.event_name == 'push' && github.event.head_commit.message == 'Check exact Tribe iOS 309 build number and signing credentials' }}
     runs-on: macos-26
     timeout-minutes: 20
     env:
@@ -35,8 +53,8 @@ jobs:
           export BUNDLE_GEMFILE="$PWD/Gemfile"
           export BUNDLE_PATH="$RUNNER_TEMP/tribe-signing-bundle"
           export BUNDLE_APP_CONFIG="$RUNNER_TEMP/tribe-signing-bundle-config"
-          sudo xcode-select --switch /Applications/Xcode_26.0.1.app/Contents/Developer
-          xcodebuild -version | grep -Fx 'Xcode 26.0.1'
+          sudo xcode-select --switch /Applications/Xcode_26.4.1.app/Contents/Developer
+          xcodebuild -version | grep -Fx 'Xcode 26.4.1'
           ruby -e 'puts "ios_ruby_version=#{RUBY_VERSION}"; puts "ios_ruby_platform=#{RUBY_PLATFORM}"'
           bundle --version
           log="$RUNNER_TEMP/tribe-credential-bundle.log"
