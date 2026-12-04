@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   submit:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Diagnose verified Bitcoin Tribe iOS 308 age-rating validation'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Stage verified Bitcoin Tribe iOS 308 age questionnaire'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -69,19 +69,20 @@ jobs:
             ];
             return classifications.filter(([, pattern]) => pattern.test(messages)).map(([name]) => name);
           }
+          const ageFields = ["advertising", "ageAssurance", "ageRatingOverride", "ageRatingOverrideV2",
+            "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships", "developerAgeRatingInfoUrl",
+            "gambling", "gamblingSimulated", "gracRatingClassificationNumber", "gunsOrOtherWeapons",
+            "healthOrWellnessTopics", "horrorOrFearThemes", "kidsAgeBand", "koreaAgeRatingOverride", "lootBox",
+            "matureOrSuggestiveThemes", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls",
+            "profanityOrCrudeHumor", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
+            "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent",
+            "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"];
+
           function ageValidationFields(errors) {
-            const fields = ["advertising", "ageAssurance", "ageRatingOverride", "ageRatingOverrideV2",
-              "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships", "developerAgeRatingInfoUrl",
-              "gambling", "gamblingSimulated", "gracRatingClassificationNumber", "gunsOrOtherWeapons",
-              "healthOrWellnessTopics", "horrorOrFearThemes", "kidsAgeBand", "koreaAgeRatingOverride", "lootBox",
-              "matureOrSuggestiveThemes", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls",
-              "profanityOrCrudeHumor", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
-              "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess", "userGeneratedContent",
-              "violenceCartoonOrFantasy", "violenceRealistic", "violenceRealisticProlongedGraphicOrSadistic"];
             const required = errors.filter(error => error.code === "ENTITY_ERROR.ATTRIBUTE.REQUIRED");
-            const pointers = fields.filter(field => required.some(error =>
+            const pointers = ageFields.filter(field => required.some(error =>
               error.source?.pointer === `/data/attributes/${field}`));
-            const mentions = fields.filter(field => required.some(error =>
+            const mentions = ageFields.filter(field => required.some(error =>
               new RegExp(`\\b${field}\\b`, "i").test(`${error.title ?? ""} ${error.detail ?? ""}`)));
             console.log(`asc_age_required_count=${required.length} pointers=${pointers.join(",") || "none"} ` +
               `mentions=${mentions.join(",") || "none"}`);
@@ -248,9 +249,7 @@ jobs:
                 "PREPARE_FOR_SUBMISSION");
               requireCondition(candidates.length === 1, "editable_app_info_not_unique");
               const editableAppInfo = candidates[0];
-              const newDescriptors = ["sharedLocation", "datingAndRelationships"];
-              const ageFields = [...newDescriptors, "ageRatingOverride", "ageRatingOverrideV2", "messagingAndChat",
-                "kidsAgeBand", "socialMedia", "socialMediaAgeRestricted", "userGeneratedContent", "unrestrictedWebAccess"];
+              const newDescriptors = ["sharedLocation", "datingAndRelationships", "socialMedia"];
               const agePath = `/v1/appInfos/${identifier(editableAppInfo.id)}/ageRatingDeclaration` +
                 `?fields[ageRatingDeclarations]=${ageFields.join(",")}`;
               const age = resource("ageRatingDeclarations", await get(agePath));
@@ -272,7 +271,7 @@ jobs:
               const ageReadback = resource("ageRatingDeclarations", await get(agePath));
               requireCondition(ageReadback.id === age.id && newDescriptors.every(field => ageReadback.attributes[field] === false) &&
                 oldFields.every(field => ageReadback.attributes[field] === age.attributes[field]), "age_readback_conflict");
-              console.log("asc_age_new_descriptors=sharedLocation:false,datingAndRelationships:false");
+              console.log("asc_age_new_descriptors=sharedLocation:false,datingAndRelationships:false,socialMedia:false");
               console.log("asc_age_prior_answers_preserved=true");
 
               stage = "review_inventory";
