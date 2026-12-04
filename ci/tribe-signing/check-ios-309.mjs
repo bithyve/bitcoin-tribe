@@ -1,8 +1,9 @@
-import { createPrivateKey, sign } from 'node:crypto';
+import { createHash, createPrivateKey, sign, X509Certificate } from 'node:crypto';
 
 const appId = '6667112050';
 const bundle = 'com.bithyve.tribe';
 const numbers = ['307', '308', '309'];
+const knownLocalDistributionCert = '8e9e26035bbeed9be8cc6cf94aff6e129035323a';
 const id = value => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9-]{1,80}$/.test(value)) throw new Error();
   return value;
@@ -58,7 +59,7 @@ async function audit() {
     if (!Array.isArray(results.data) || results.links?.next) throw new Error();
     const ids = results.data.filter(row => row.type === 'bundleIds' && row.attributes?.identifier === bundle);
     if (ids.length !== 1) throw new Error();
-    const result = await get('profiles', `/v1/bundleIds/${id(ids[0].id)}/profiles?fields[profiles]=profileType,profileState,expirationDate` +
+    const result = await get('profiles', `/v1/bundleIds/${id(ids[0].id)}/profiles?fields[profiles]=name,profileType,profileState,expirationDate` +
       '&limit=200', true);
     if (!result) return;
     if (!Array.isArray(result.data) || result.links?.next) throw new Error();
@@ -66,9 +67,36 @@ async function audit() {
     const unexpired = store.filter(row => Date.parse(row.attributes.expirationDate) > Date.now());
     console.log(`ios_tribe_portal_app_store_profiles=${store.length}`);
     console.log(`ios_tribe_portal_unexpired_profiles=${unexpired.length}`);
-    console.log(`ios_tribe_portal_active_unexpired_profiles=${unexpired.filter(row => row.attributes.profileState === 'ACTIVE').length}`);
+    const active = unexpired.filter(row => row.attributes.profileState === 'ACTIVE');
+    console.log(`ios_tribe_portal_active_unexpired_profiles=${active.length}`);
+    if (active.length !== 1) return;
+    const profile = active[0];
+    console.log(`ios_tribe_active_profile_named_for_match=${profile.attributes.name === `match AppStore ${bundle}`}`);
+    console.log(`ios_tribe_active_profile_expiration=${new Date(profile.attributes.expirationDate).toISOString()}`);
+    const certificates = await get('profile_certificate', `/v1/profiles/${id(profile.id)}/certificates` +
+      '?fields[certificates]=certificateType,expirationDate,certificateContent&limit=50', true);
+    if (!certificates || !Array.isArray(certificates.data) || certificates.links?.next) return;
+    const usable = certificates.data.filter(row => ['DISTRIBUTION', 'IOS_DISTRIBUTION'].includes(row.attributes?.certificateType) &&
+      Date.parse(row.attributes.expirationDate) > Date.now());
+    let localMatch = 0;
+    for (const row of usable) {
+      const certificate = new X509Certificate(Buffer.from(row.attributes.certificateContent, 'base64'));
+      if (createHash('sha1').update(certificate.raw).digest('hex') === knownLocalDistributionCert) localMatch += 1;
+    }
+    console.log(`ios_tribe_active_profile_unexpired_distribution_certs=${usable.length}`);
+    console.log(`ios_tribe_active_profile_matches_existing_local_cert=${localMatch}`);
   }
-  await Promise.all([builds(), profiles()]);
+  async function certificateCapacityEvidence() {
+    const list = await get('team_distribution_capacity', '/v1/certificates?filter[certificateType]=DISTRIBUTION,IOS_DISTRIBUTION' +
+      '&fields[certificates]=certificateType,expirationDate,activated&limit=200', true);
+    if (!list || !Array.isArray(list.data) || list.links?.next) return;
+    for (const type of ['DISTRIBUTION', 'IOS_DISTRIBUTION']) {
+      const valid = list.data.filter(row => row.attributes?.certificateType === type &&
+        Date.parse(row.attributes.expirationDate) > Date.now());
+      console.log(`ios_team_unexpired_distribution_certs type=${type} count=${valid.length}`);
+    }
+  }
+  await Promise.all([builds(), profiles(), certificateCapacityEvidence()]);
 }
 
 audit().catch(() => {

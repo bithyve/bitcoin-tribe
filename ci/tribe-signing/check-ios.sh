@@ -25,12 +25,14 @@ bundle exec fastlane run create_keychain "name:$keychain" unlock:true default_ke
 bundle exec fastlane match appstore --readonly --app_identifier com.bithyve.tribe   --team_id "$APPLE_TEAM_ID" --keychain_name "$keychain" > "$RUNNER_TEMP/tribe-match.log" 2>&1 ||
   {
     echo "ios_signing_preflight_failed_stage=match_readonly"
-    if grep -Eqi 'certificate[^[:cntrl:]]{0,180}(expired|no longer valid)|(expired|no longer valid)[^[:cntrl:]]{0,180}certificate' "$RUNNER_TEMP/tribe-match.log"; then
+    if grep -Eqi 'certificate[^[:cntrl:]]{0,180}(expired|no longer valid|not valid)|(expired|no longer valid)[^[:cntrl:]]{0,180}certificate' "$RUNNER_TEMP/tribe-match.log"; then
       echo 'ios_match_failure_class=expired_certificate'
-    elif grep -Eqi 'provisioning profile[^[:cntrl:]]{0,180}(expired|no longer valid)|(expired|no longer valid)[^[:cntrl:]]{0,180}provisioning profile' "$RUNNER_TEMP/tribe-match.log"; then
+    elif grep -Eqi 'provisioning profile[^[:cntrl:]]{0,180}(expired|no longer valid|not valid)|(expired|no longer valid)[^[:cntrl:]]{0,180}provisioning profile' "$RUNNER_TEMP/tribe-match.log"; then
       echo 'ios_match_failure_class=expired_profile'
-    elif grep -Eqi 'no suitable certificates|couldn.t find a valid certificate|no valid code signing certificates found' "$RUNNER_TEMP/tribe-match.log"; then
+    elif grep -Eqi 'no suitable certificates|couldn.t find a valid certificate|no valid code signing certificates found|No code signing identity found' "$RUNNER_TEMP/tribe-match.log"; then
       echo 'ios_match_failure_class=no_valid_certificate'
+    elif grep -Fq 'No matching provisioning profiles found' "$RUNNER_TEMP/tribe-match.log"; then
+      echo 'ios_match_failure_class=no_matching_profile'
     else
       echo 'ios_match_failure_class=unclassified'
     fi
