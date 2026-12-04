@@ -55,7 +55,7 @@ gradle.beforeSettings { settings ->
         }
         app.tasks.register("verifyPrivateRgb") {
             doLast {
-                def selected = app.configurations.productionReleaseRuntimeClasspath.incoming.artifactView { view ->
+                def selected = app.configurations.devDebugRuntimeClasspath.incoming.artifactView { view ->
                     view.componentFilter { component ->
                         component instanceof ModuleComponentIdentifier &&
                             component.group == group && component.module == artifact && component.version == version

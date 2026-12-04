@@ -150,6 +150,7 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
     names = {
         "android": f"tribe-{build}.aab",
         "android-apk": f"tribe-{build}-arm64.apk",
+        "android-devdebug": f"tribe-{build}-devdebug-arm64.apk",
         "ios": f"tribe-{build}.ipa",
     }
     require(platform in names and binary.is_file())
@@ -168,6 +169,9 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
         pin(source_aab_sha256)
         details.update(abi="arm64-v8a", aab_sha256=source_aab_sha256,
                        signer_sha256=value["android_upload_cert_sha256"])
+    if platform == "android-devdebug":
+        details.update(package="com.bithyve.tribe.dev", abi="arm64-v8a",
+                       signer_sha256=value["android_debug_cert_sha256"])
     suffix = "-android-apk" if is_apk else ""
     attestation = WORK / f"artifact{suffix}.json"
     attestation.write_text(json.dumps(details, sort_keys=True) + "\n")

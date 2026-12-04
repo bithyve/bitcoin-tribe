@@ -1,27 +1,27 @@
-name: Build only - Sign Tribe 309 Android packages
+name: QA only - Build Tribe 309 ARM64 DevDebug for Testnet4
 
 'on':
   push:
-    branches: [qa/tribe-android-signed-build-309]
+    branches: [qa/tribe-android-devdebug-309]
     paths: [.github/workflows/publish-android-live.yml]
 
 permissions:
   contents: read
 
 jobs:
-  signed-build:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-android-signed-build-309' }}
+  devdebug:
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-android-devdebug-309' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - name: Check out reviewed build tooling
+      - name: Check out exact QA build tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           path: qa-tools
           persist-credentials: false
 
-      - name: Validate release input pins
+      - name: Validate source and native payload pins
         id: pins
         shell: bash
         run: |
@@ -29,7 +29,7 @@ jobs:
           app_sha="$(python3 qa-tools/ci/tribe-build/stage.py config-value app_commit)"
           printf 'app_sha=%s\n' "$app_sha" >> "$GITHUB_OUTPUT"
 
-      - name: Check out exact tested app
+      - name: Check out exact app
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.pins.outputs.app_sha }}
@@ -54,43 +54,23 @@ jobs:
           mkdir "$RUNNER_TEMP/tribe-release-work"
           bash qa-tools/ci/tribe-build/prepare-android-sdk.sh "$RUNNER_TEMP/tribe-release-work/sdk-install.log"
           python3 qa-tools/ci/tribe-build/stage.py verify-source app
-          python3 qa-tools/ci/tribe-build/stage.py dependencies app             > "$RUNNER_TEMP/tribe-release-work/yarn.log" 2>&1 ||
+          python3 qa-tools/ci/tribe-build/stage.py dependencies app > "$RUNNER_TEMP/tribe-release-work/yarn.log" 2>&1 ||
             { echo "Android JS dependency preparation failed"; exit 1; }
 
-      - name: Stage pinned production configuration and native Android artifacts
-        shell: bash
+      - name: Stage pinned DEVELOPMENT configuration and exact Android SDK
         env:
           TRIBE_ENV_REPO_TOKEN: ${{ secrets.ACCESS_TOKEN_GITHUB }}
         run: python3 qa-tools/ci/tribe-build/stage.py inputs app android
 
-      - name: Sign verify and encrypt the AAB
+      - name: Build verify and encrypt DevDebug
         id: android_build
-        shell: bash
-        env:
-          TRIBE_ANDROID_KEY: ${{ secrets.SIGNING_KEY }}
-          TRIBE_ANDROID_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          TRIBE_ANDROID_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          TRIBE_ANDROID_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-        run: bash qa-tools/ci/tribe-build/build-android.sh app
+        run: bash qa-tools/ci/tribe-build/build-devdebug.sh app
 
-      - name: Transfer encrypted AAB only
+      - name: Transfer only the encrypted DevDebug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-309-android-encrypted
-          path: ${{ runner.temp }}/tribe-309-android.tar.cms
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-      - name: Build verify and encrypt the companion ARM64 universal APK
-        shell: bash
-        run: python3 qa-tools/ci/tribe-build/build-android-apk.py app
-
-      - name: Transfer encrypted companion APK only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: tribe-309-android-apk-encrypted
-          path: ${{ runner.temp }}/tribe-309-android-apk.tar.cms
+          name: tribe-309-android-devdebug-encrypted
+          path: ${{ runner.temp }}/tribe-309-android-devdebug.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -99,13 +79,13 @@ jobs:
         if: ${{ failure() && steps.android_build.outputs.gradle_diagnostic == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-309-android-gradle-diagnostic-encrypted
+          name: tribe-309-android-devdebug-gradle-diagnostic-encrypted
           path: ${{ runner.temp }}/tribe-309-android-gradle-diagnostic.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
-      - name: Remove runner-local production configuration and signing scratch
+      - name: Remove runner-local configuration and scratch
         if: always()
         shell: bash
         run: |
