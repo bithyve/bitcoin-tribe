@@ -1,4 +1,5 @@
-import { createHash, createPrivateKey, sign, X509Certificate } from 'node:crypto';
+import { createHash, createPrivateKey, sign } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const appId = '6667112050';
 const bundle = 'com.bithyve.tribe';
@@ -73,27 +74,37 @@ async function audit() {
     const profile = active[0];
     console.log(`ios_tribe_active_profile_named_for_match=${profile.attributes.name === `match AppStore ${bundle}`}`);
     console.log(`ios_tribe_active_profile_expiration=${new Date(profile.attributes.expirationDate).toISOString()}`);
-    const certificates = await get('profile_certificate', `/v1/profiles/${id(profile.id)}/certificates` +
-      '?fields[certificates]=certificateType,expirationDate,certificateContent&limit=50', true);
-    if (!certificates || !Array.isArray(certificates.data) || certificates.links?.next) return;
-    const usable = certificates.data.filter(row => ['DISTRIBUTION', 'IOS_DISTRIBUTION'].includes(row.attributes?.certificateType) &&
-      Date.parse(row.attributes.expirationDate) > Date.now());
-    let localMatch = 0;
-    for (const row of usable) {
-      const certificate = new X509Certificate(Buffer.from(row.attributes.certificateContent, 'base64'));
-      if (createHash('sha1').update(certificate.raw).digest('hex') === knownLocalDistributionCert) localMatch += 1;
-    }
-    console.log(`ios_tribe_active_profile_unexpired_distribution_certs=${usable.length}`);
-    console.log(`ios_tribe_active_profile_matches_existing_local_cert=${localMatch}`);
+    const resultWithContent = await get('profile_certificate', `/v1/profiles/${id(profile.id)}` +
+      '?fields[profiles]=profileContent', true);
+    const content = resultWithContent?.data?.attributes?.profileContent;
+    if (resultWithContent?.data?.id !== profile.id || typeof content !== 'string' || content.length > 2_000_000) return;
+    const plist = execFileSync('openssl', ['cms', '-verify', '-inform', 'DER', '-noverify'], {
+      input: Buffer.from(content, 'base64'), maxBuffer: 1_000_000, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const certificates = execFileSync('python3', ['-c', [
+      'import hashlib, json, plistlib, sys',
+      'profile = plistlib.load(sys.stdin.buffer)',
+      'app_id = profile["Entitlements"]["application-identifier"]',
+      'assert app_id.split(".", 1)[1] == "com.bithyve.tribe"',
+      'assert not profile["Entitlements"].get("get-task-allow") and not profile.get("ProvisionedDevices")',
+      'assert not profile.get("ProvisionsAllDevices")',
+      'print(json.dumps([hashlib.sha1(cert).hexdigest() for cert in profile["DeveloperCertificates"]]))',
+    ].join('\n')], { input: plist, maxBuffer: 16_384, stdio: ['pipe', 'pipe', 'ignore'] });
+    const hashes = JSON.parse(certificates);
+    console.log(`ios_tribe_active_profile_embedded_certificate_count=${hashes.length}`);
+    console.log(`ios_tribe_active_profile_matches_existing_local_cert=${hashes.filter(hash => hash === knownLocalDistributionCert).length}`);
   }
   async function certificateCapacityEvidence() {
     const list = await get('team_distribution_capacity', '/v1/certificates?filter[certificateType]=DISTRIBUTION,IOS_DISTRIBUTION' +
-      '&fields[certificates]=certificateType,expirationDate,activated&limit=200', true);
+      '&fields[certificates]=certificateType,expirationDate,activated,certificateContent&limit=200', true);
     if (!list || !Array.isArray(list.data) || list.links?.next) return;
     for (const type of ['DISTRIBUTION', 'IOS_DISTRIBUTION']) {
       const valid = list.data.filter(row => row.attributes?.certificateType === type &&
         Date.parse(row.attributes.expirationDate) > Date.now());
       console.log(`ios_team_unexpired_distribution_certs type=${type} count=${valid.length}`);
+      const local = valid.filter(row => typeof row.attributes.certificateContent === 'string' &&
+        createHash('sha1').update(Buffer.from(row.attributes.certificateContent, 'base64')).digest('hex') === knownLocalDistributionCert);
+      console.log(`ios_team_unexpired_local_distribution_matches type=${type} count=${local.length}`);
     }
   }
   await Promise.all([builds(), profiles(), certificateCapacityEvidence()]);
