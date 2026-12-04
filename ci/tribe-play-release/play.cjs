@@ -6,7 +6,7 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const PLAY_ROOT = "https://androidpublisher.googleapis.com/androidpublisher/v3";
 const APPLICATION = "/applications/com.bithyve.tribe";
 const RELEASES = PLAY_ROOT + APPLICATION + "/tracks/production/releases";
-const GENERATED = PLAY_ROOT + APPLICATION + "/generatedApks/308";
+const GENERATED = PLAY_ROOT + APPLICATION + "/generatedApks/309";
 const STATE_PREFIX = "RELEASE_LIFECYCLE_STATE_";
 const STATES = new Set([
   "UNSPECIFIED", "DRAFT", "NOT_SENT_FOR_REVIEW", "IN_REVIEW",
@@ -50,7 +50,7 @@ async function request(stage, url, options = {}, timeout = 20000) {
   } catch {
     throw new Error(stage + "_request");
   }
-  console.log("play_308_" + stage + "_http=" + response.status);
+  console.log("play_309_" + stage + "_http=" + response.status);
   return response;
 }
 
@@ -94,7 +94,7 @@ async function readProduction(headers) {
   } catch {
     throw new Error("production_releases_schema");
   }
-  console.log("play_308_production_release_count=" + releases.length);
+  console.log("play_309_production_release_count=" + releases.length);
   for (const { state, versions } of releases) {
     console.log("play_production_release=" + state + " version_codes=" + versions.join(","));
   }
@@ -119,7 +119,7 @@ if (require.main === module) {
   main().catch((error) => {
     const stage = error instanceof Error && /^[a-z0-9_]{1,80}$/.test(error.message) ?
       error.message : "unexpected";
-    console.log("play_308_failed_stage=" + stage);
+    console.log("play_309_failed_stage=" + stage);
     process.exitCode = 1;
   });
 }

@@ -1,20 +1,20 @@
-name: Tribe 308 Google Play metadata preflight
+name: Tribe 309 Google Play metadata preflight
 
 'on':
   push:
-    branches: [qa/tribe-play-release-308]
+    branches: [qa/tribe-play-availability-309]
     paths: [.github/workflows/publish-android-live.yml]
 
 permissions:
   contents: read
 
 concurrency:
-  group: tribe-play-production-308
+  group: tribe-play-availability-309
   cancel-in-progress: false
 
 jobs:
   preflight:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-play-release-308' }}
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-play-availability-309' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
