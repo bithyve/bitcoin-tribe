@@ -2,17 +2,17 @@ name: Read Bitcoin Tribe iOS 308 App Store readiness
 
 on:
   push:
-    branches: [qa/tribe-ios-declarations-readonly-308]
+    branches: [qa/tribe-ios-privacy-readonly-308]
 
 permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-declarations-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Verify Bitcoin Tribe 308 draft item read only'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-privacy-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Tribe 308 iOS disclosure links'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
-      - name: Read declarations, pending review and published age rating
+      - name: Read declarations, pending review and public listing links
         shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
@@ -26,15 +26,6 @@ jobs:
           const app = `/v1/apps/${appId}`;
           const safe = value => typeof value === "boolean" || typeof value === "number" ||
             (typeof value === "string" && /^[A-Za-z0-9_+.-]{1,50}$/.test(value)) ? value : null;
-          const enumFields = [
-            "advertising", "alcoholTobaccoOrDrugUseOrReferences", "contests", "datingAndRelationships",
-            "gambling", "gamblingSimulated", "gunsOrOtherWeapons", "healthOrWellnessTopics", "kidsAgeBand",
-            "lootBox", "medicalOrTreatmentInformation", "messagingAndChat", "parentalControls", "profanityOrCrudeHumor",
-            "ageAssurance", "sexualContentGraphicAndNudity", "sexualContentOrNudity", "sharedLocation",
-            "socialMedia", "socialMediaAgeRestricted", "horrorOrFearThemes", "matureOrSuggestiveThemes",
-            "unrestrictedWebAccess", "userGeneratedContent", "violenceCartoonOrFantasy",
-            "violenceRealisticProlongedGraphicOrSadistic", "violenceRealistic", "ageRatingOverride", "ageRatingOverrideV2",
-          ];
           const declarationFields = [
             "platform", "usesEncryption", "exempt", "containsProprietaryCryptography", "containsThirdPartyCryptography",
             "availableOnFrenchStore", "appEncryptionDeclarationState",
@@ -89,6 +80,22 @@ jobs:
             const exactApp = (await get("app", `${app}?fields[apps]=bundleId,primaryLocale`)).data;
             if (exactApp?.id !== appId || exactApp.attributes?.bundleId !== "com.bithyve.tribe") throw new Error();
 
+            const publicUrl = value => {
+              if (value == null || value === "") return null;
+              if (typeof value !== "string" || value.length > 300) return "other_present";
+              try {
+                const url = new URL(value);
+                const publicHosts = ["bitcointribe.app", "www.bitcointribe.app", "bithyve.com", "www.bithyve.com"];
+                if (url.protocol !== "https:" || !publicHosts.includes(url.hostname) || url.port || url.username ||
+                    url.password || url.search || url.hash || !/^\/[A-Za-z0-9/_\-.]{0,100}$/.test(url.pathname)) return "other_present";
+                return url.origin + url.pathname;
+              } catch (_) {
+                return "invalid";
+              }
+            };
+            const locale = value => typeof value === "string" && /^[a-z]{2,3}(?:-[A-Z]{2}|-[A-Z][a-z]{3})?$/.test(value)
+              ? value : "other";
+
             async function declaration(label, id) {
               const r = await get(`declaration_${label}`, `/v1/builds/${ID(id)}/appEncryptionDeclaration` +
                 `?fields[appEncryptionDeclarations]=${declarationFields.join(",")}`);
@@ -112,6 +119,12 @@ jobs:
                 console.log(`asc_audit_build ${JSON.stringify({ version, code,
                   nonExempt: safe(build.attributes.usesNonExemptEncryption), processing: safe(build.attributes.processingState) })}`);
                 await declaration(code, build.id);
+                const versionLocales = exactList(await get(`listing_links_${code}`,
+                  `/v1/appStoreVersions/${ID(row.id)}/appStoreVersionLocalizations` +
+                  "?fields[appStoreVersionLocalizations]=locale,supportUrl,marketingUrl&limit=50"), "appStoreVersionLocalizations");
+                for (const loc of versionLocales) console.log(`asc_audit_listing_links ${JSON.stringify({
+                  version, locale: locale(loc.attributes?.locale), support: publicUrl(loc.attributes?.supportUrl),
+                  marketing: publicUrl(loc.attributes?.marketingUrl) })}`);
               }
             }
             async function appDeclarations() {
@@ -134,7 +147,7 @@ jobs:
                 if (current) console.log(`asc_audit_app_declaration ${JSON.stringify(describe(current, declarationFields))}`);
               }
             }
-            async function age() {
+            async function privacy() {
               const ratingFields = ["state", "appStoreState", "appStoreAgeRating", "brazilAgeRatingV2", "franceAgeRating"];
               const infos = exactList(await get("app_infos", `${app}/appInfos?fields[appInfos]=${ratingFields.join(",")}&limit=20`),
                 "appInfos");
@@ -142,15 +155,11 @@ jobs:
               for (const info of infos) {
                 const fields = describe(info.attributes, ratingFields);
                 console.log(`asc_audit_app_info ${JSON.stringify(fields)}`);
-                const r = await get("age_declaration", `/v1/appInfos/${ID(info.id)}/ageRatingDeclaration` +
-                  `?fields[ageRatingDeclarations]=${enumFields.join(",")}`);
-                if (r.data?.type !== "ageRatingDeclarations") {
-                  console.log(`asc_audit_age_declaration_missing state=${fields.state ?? fields.appStoreState ?? "unknown"}`);
-                  continue;
-                }
-                const values = describe(r.data.attributes, enumFields);
-                console.log(`asc_audit_age_declaration ${JSON.stringify({ state: fields.state ?? fields.appStoreState,
-                  missing: enumFields.filter(k => values[k] === null), values })}`);
+                const infoLocales = exactList(await get("privacy_links", `/v1/appInfos/${ID(info.id)}/appInfoLocalizations` +
+                  "?fields[appInfoLocalizations]=locale,privacyPolicyUrl,privacyChoicesUrl&limit=50"), "appInfoLocalizations");
+                for (const loc of infoLocales) console.log(`asc_audit_privacy_links ${JSON.stringify({
+                  state: fields.state ?? fields.appStoreState, locale: locale(loc.attributes?.locale),
+                  policy: publicUrl(loc.attributes?.privacyPolicyUrl), choices: publicUrl(loc.attributes?.privacyChoicesUrl) })}`);
               }
             }
             async function reviews() {
@@ -183,9 +192,9 @@ jobs:
                   includedVersions: included.filter(value => value.type === "appStoreVersions").map(versionName) })}`);
               }
             }
-            const results = await Promise.allSettled([appDeclarations(), builds(), age(), reviews()]);
+            const results = await Promise.allSettled([appDeclarations(), builds(), privacy(), reviews()]);
             for (const [index, result] of results.entries()) {
-              const stage = ["app_declarations", "builds", "age", "reviews"][index];
+              const stage = ["app_declarations", "builds", "privacy", "reviews"][index];
               console.log(`asc_audit_result stage=${stage} status=${result.status}`);
               if (result.status === "rejected") process.exitCode = 1;
             }
