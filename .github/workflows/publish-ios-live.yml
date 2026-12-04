@@ -1,14 +1,15 @@
-name: QA only - Sign the exact Tribe App Store IPA
+name: QA only - Compile the exact Tribe 309 iOS archive
 
 'on':
-  workflow_dispatch:
+  push:
+    branches: [qa/tribe-signed-ios-build-309]
 
 permissions:
   contents: read
 
 jobs:
   signed-build:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signed-build-308' }}
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-signed-ios-build-309' && github.event_name == 'push' && github.event.head_commit.message == 'Build exact Tribe 309 iOS without signing' }}
     runs-on: macos-26
     timeout-minutes: 75
     steps:
@@ -119,30 +120,26 @@ jobs:
         shell: bash
         run: python3 qa-tools/ci/tribe-build/prepare-ios-fmt.py app/ios/Pods
 
-      - name: Sign verify and encrypt the locally exported IPA
-        id: signed_ios
+      - name: Compile verify and encrypt the unsigned archive
+        id: compiled_ios
         shell: bash
-        env:
-          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
-          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash qa-tools/ci/tribe-build/build-ios.sh app
+        run: bash qa-tools/ci/tribe-build/compile-ios-unsigned.sh app
 
-      - name: Transfer encrypted IPA only
+      - name: Transfer encrypted unsigned archive only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-308-ios-encrypted
-          path: ${{ runner.temp }}/tribe-308-ios.tar.cms
+          name: tribe-309-ios-archive-encrypted
+          path: ${{ runner.temp }}/tribe-309-ios-archive.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
       - name: Transfer encrypted sanitized Xcode failure only
-        if: failure() && steps.signed_ios.outputs.ios_xcode_diagnostic == 'true'
+        if: failure() && steps.compiled_ios.outputs.ios_xcode_diagnostic == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tribe-308-ios-xcode-diagnostic-encrypted
-          path: ${{ runner.temp }}/tribe-308-ios-xcode-diagnostic.tar.cms
+          name: tribe-309-ios-xcode-diagnostic-encrypted
+          path: ${{ runner.temp }}/tribe-309-ios-xcode-diagnostic.tar.cms
           if-no-files-found: error
           compression-level: 0
           retention-days: 1

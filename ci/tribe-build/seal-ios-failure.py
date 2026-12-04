@@ -94,7 +94,7 @@ def main(app, stage, openssl, status):
              str(Path.home()): '<runner-home>', str(TOOLS): '<tooling>'}
     sdks = sdk_counts()
     report = report_for(WORK / f'ios-{stage}.log', stage, environment, paths, sdks, status)
-    ciphertext = Path(os.environ['RUNNER_TEMP']) / 'tribe-308-ios-xcode-diagnostic.tar.cms'
+    ciphertext = Path(os.environ['RUNNER_TEMP']) / 'tribe-309-ios-xcode-diagnostic.tar.cms'
     digest = seal(report, openssl, TOOLS / 'recipient.pem', ciphertext)
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
         output.write('ios_xcode_diagnostic=true\n')
