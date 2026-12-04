@@ -1,12 +1,24 @@
 "use strict";
 
 const { createPrivateKey, sign } = require("node:crypto");
+const { createReadStream, createWriteStream } = require("node:fs");
+const { readFile, rename, stat } = require("node:fs/promises");
+const { join } = require("node:path");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
+const { setTimeout: delay } = require("node:timers/promises");
+const pins = require("./pins.cjs");
+const { verifyFile } = require("./stage.cjs");
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const PLAY_ROOT = "https://androidpublisher.googleapis.com/androidpublisher/v3";
-const APPLICATION = "/applications/com.bithyve.tribe";
+const PLAY_UPLOAD = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3";
+const APPLICATION = "/applications/" + pins.packageName;
+const EDITS = "/edits";
+const BASELINE = 307;
 const RELEASES = PLAY_ROOT + APPLICATION + "/tracks/production/releases";
-const GENERATED = PLAY_ROOT + APPLICATION + "/generatedApks/308";
+const GENERATED = PLAY_ROOT + APPLICATION + "/generatedApks/" + pins.versionCode;
+const RELEASE_NAME = pins.versionName + " (" + pins.versionCode + ")";
 const STATE_PREFIX = "RELEASE_LIFECYCLE_STATE_";
 const STATES = new Set([
   "UNSPECIFIED", "DRAFT", "NOT_SENT_FOR_REVIEW", "IN_REVIEW",
@@ -56,7 +68,13 @@ async function request(stage, url, options = {}, timeout = 20000) {
 
 async function checkedJson(stage, response, expected = 200) {
   if (response.status !== expected) {
-    await response.body?.cancel();
+    const failure = await response.json().catch(() => null);
+    const status = failure?.error?.status;
+    const reason = failure?.error?.details?.find?.((item) => item?.reason === "CHANGES_ALREADY_IN_REVIEW")?.reason;
+    const safeStatuses = ["ABORTED", "FAILED_PRECONDITION", "INVALID_ARGUMENT",
+      "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAUTHENTICATED", "UNAVAILABLE"];
+    if (safeStatuses.includes(status)) console.log("play_308_" + stage + "_status=" + status);
+    if (reason === "CHANGES_ALREADY_IN_REVIEW") console.log("play_308_existing_review=true");
     throw new Error(stage + "_http");
   }
   try {
@@ -108,11 +126,155 @@ async function preflight(headers) {
   if (generated.status !== 200 && generated.status !== 404) throw new Error("generated_apks_http");
 }
 
+function isPublishedBaseline(releases) {
+  return releases.length === 1 && releases[0].state === "PUBLISHED" &&
+    releases[0].versions.length === 1 && releases[0].versions[0] === BASELINE;
+}
+
+function isSingleTrackRelease(track, versionCode) {
+  const release = track?.releases?.[0];
+  return track?.track === "production" && track?.releases?.length === 1 &&
+    release?.status === "completed" && release.versionCodes?.length === 1 &&
+    release.versionCodes[0] === String(versionCode);
+}
+
+async function editJson(stage, url, headers, method = "GET", value) {
+  const options = { method, headers };
+  if (value !== undefined) {
+    options.headers = { ...headers, "Content-Type": "application/json" };
+    options.body = JSON.stringify(value);
+  }
+  return checkedJson(stage, await request(stage, url, options));
+}
+
+async function publish(headers, directory) {
+  const aab = join(directory, "tribe-308.aab");
+  const notesPath = join(directory, "whats-new-en-US.txt");
+  try {
+    await verifyFile(aab, pins.aabSha256, pins.aabBytes, pins.aabBytes);
+    await verifyFile(notesPath, pins.notesSha256, 2048);
+  } catch {
+    throw new Error("payload_reverification");
+  }
+  const notes = (await readFile(notesPath, "utf8")).trim();
+  if (notes.length < 1 || notes.length > 500) throw new Error("release_notes_length");
+  if (!isPublishedBaseline(await readProduction(headers))) throw new Error("unexpected_production_release");
+  const generated = await request("before_generated_apks", GENERATED, { headers });
+  await generated.body?.cancel();
+  if (generated.status !== 404) throw new Error("version_already_present_or_status_unknown");
+
+  const editPrefix = PLAY_ROOT + APPLICATION + EDITS;
+  const insertion = await editJson("edit_insert", editPrefix, headers, "POST", {});
+  const id = insertion.id;
+  if (typeof id !== "string" || !/^[a-z0-9_-]{1,80}$/i.test(id)) throw new Error("edit_id");
+  const edit = editPrefix + "/" + id;
+  const track = edit + "/tracks/production";
+
+  // A timeout/5xx during commit is ambiguous. Do not retry or alter that edit.
+  let shouldDiscard = true;
+  try {
+    const before = await editJson("edit_production_before", track, headers);
+    if (!isSingleTrackRelease(before, BASELINE)) throw new Error("unexpected_edit_production_track");
+
+    const uploadUrl = PLAY_UPLOAD + APPLICATION + EDITS + "/" + id + "/bundles?uploadType=media";
+    const response = await request("bundle_upload", uploadUrl, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(pins.aabBytes),
+      },
+      body: createReadStream(aab),
+      duplex: "half",
+    }, 240000);
+    const upload = await checkedJson("bundle_upload", response);
+    if (upload.versionCode !== pins.versionCode || upload.sha256?.toLowerCase() !== pins.aabSha256) {
+      throw new Error("uploaded_bundle_pin");
+    }
+    console.log("play_308_uploaded_aab_sha256=" + pins.aabSha256);
+
+    const target = { track: "production", releases: [{
+      name: RELEASE_NAME, versionCodes: [String(pins.versionCode)], status: "completed",
+      releaseNotes: [{ language: "en-US", text: notes }],
+    }] };
+    const updated = await editJson("edit_production_updated", track, headers, "PUT", target);
+    if (!isSingleTrackRelease(updated, pins.versionCode)) throw new Error("updated_production_mismatch");
+    const validated = await editJson("edit_validate", edit + ":validate", headers, "POST");
+    if (validated.id !== id) throw new Error("validated_edit_mismatch");
+
+    shouldDiscard = false;
+    const commit = await request("edit_commit",
+      edit + ":commit?changesNotSentForReview=false&changesInReviewBehavior=ERROR_IF_IN_REVIEW",
+      { method: "POST", headers }, 90000);
+    shouldDiscard = commit.status >= 400 && commit.status < 500 &&
+      ![408, 409, 429].includes(commit.status);
+    if (commit.status === 200) console.log("play_308_production_edit_committed=true");
+    await checkedJson("edit_commit", commit);
+  } finally {
+    if (shouldDiscard) {
+      await request("edit_discard", edit, { method: "DELETE", headers })
+        .then((response) => response.body?.cancel(), () => {});
+    }
+  }
+  await readProduction(headers);
+}
+
+function findUniversal(metadata) {
+  if (!Array.isArray(metadata?.generatedApks)) throw new Error("generated_schema");
+  const selected = metadata.generatedApks.filter((group) =>
+    group?.certificateSha256Hash?.replaceAll(":", "").toLowerCase() === pins.playSigner);
+  if (selected.length > 1) throw new Error("play_signing_group_ambiguous");
+  const downloadId = selected[0]?.generatedUniversalApk?.downloadId;
+  if (downloadId === undefined) return null;
+  if (typeof downloadId !== "string" || !/^[\x21-\x7e]{1,1024}$/.test(downloadId)) {
+    throw new Error("invalid_play_download_id");
+  }
+  return downloadId;
+}
+
+async function retrieve(headers, directory) {
+  for (let attempt = 0; attempt < 24; ++attempt) {
+    const generated = await request("generated_apks", GENERATED, { headers });
+    if ([404, 409, 429, 500, 502, 503, 504].includes(generated.status)) {
+      await generated.body?.cancel();
+    } else {
+      const id = findUniversal(await checkedJson("generated_apks", generated));
+      if (id) {
+        const media = await request("generated_media", GENERATED + "/downloads/" +
+          encodeURIComponent(id) + ":download?alt=media",
+        { headers: { ...headers, "Accept-Encoding": "identity" } }, 180000);
+        if (media.status !== 200 || !media.body) {
+          await media.body?.cancel();
+          throw new Error("generated_media_http");
+        }
+        const temporary = join(directory, "tribe-play-308.part");
+        await pipeline(Readable.fromWeb(media.body), createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+        const { size } = await stat(temporary);
+        const length = media.headers.get("content-length");
+        if (size === 0 || (length !== null && String(size) !== length)) throw new Error("generated_media_length");
+        await rename(temporary, join(directory, "tribe-play-308.apk"));
+        console.log("play_308_generated_media_bytes=" + size);
+        return;
+      }
+    }
+    if (attempt < 23) await delay(15000);
+  }
+  throw new Error("play_universal_apk_not_yet_available");
+}
+
 async function main() {
   const secret = process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON;
   delete process.env.PLAY_STORE_SERVICE_ACCOUNT_JSON;
-  if (process.argv[2] !== "preflight") throw new Error("mode");
-  await preflight(await auth(secret));
+  process.umask(0o077);
+  const [, , mode, directory] = process.argv;
+  if (!["preflight", "publish", "retrieve"].includes(mode)) throw new Error("mode");
+  const headers = await auth(secret);
+  if (mode === "preflight") await preflight(headers);
+  if (mode === "publish") await publish(headers, directory);
+  if (mode === "retrieve") {
+    await readProduction(headers);
+    await retrieve(headers, directory);
+  }
 }
 
 if (require.main === module) {
@@ -124,4 +286,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { productionReleases };
+module.exports = { productionReleases, isPublishedBaseline, isSingleTrackRelease, findUniversal };
