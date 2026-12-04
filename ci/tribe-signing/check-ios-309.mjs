@@ -60,7 +60,7 @@ async function audit() {
     if (!Array.isArray(results.data) || results.links?.next) throw new Error();
     const ids = results.data.filter(row => row.type === 'bundleIds' && row.attributes?.identifier === bundle);
     if (ids.length !== 1) throw new Error();
-    const result = await get('profiles', `/v1/bundleIds/${id(ids[0].id)}/profiles?fields[profiles]=name,profileType,profileState,expirationDate` +
+    const result = await get('profiles', `/v1/bundleIds/${id(ids[0].id)}/profiles?fields[profiles]=name,profileType,profileState,expirationDate,profileContent` +
       '&limit=200', true);
     if (!result) return;
     if (!Array.isArray(result.data) || result.links?.next) throw new Error();
@@ -74,10 +74,10 @@ async function audit() {
     const profile = active[0];
     console.log(`ios_tribe_active_profile_named_for_match=${profile.attributes.name === `match AppStore ${bundle}`}`);
     console.log(`ios_tribe_active_profile_expiration=${new Date(profile.attributes.expirationDate).toISOString()}`);
-    const resultWithContent = await get('profile_certificate', `/v1/profiles/${id(profile.id)}` +
-      '?fields[profiles]=profileContent', true);
-    const content = resultWithContent?.data?.attributes?.profileContent;
-    if (resultWithContent?.data?.id !== profile.id || typeof content !== 'string' || content.length > 2_000_000) return;
+    const content = profile.attributes.profileContent;
+    const hasContent = typeof content === 'string' && content.length > 0 && content.length <= 2_000_000;
+    console.log(`ios_tribe_active_profile_content_present=${hasContent}`);
+    if (!hasContent) return;
     const plist = execFileSync('openssl', ['cms', '-verify', '-inform', 'DER', '-noverify'], {
       input: Buffer.from(content, 'base64'), maxBuffer: 1_000_000, stdio: ['pipe', 'pipe', 'ignore'],
     });
