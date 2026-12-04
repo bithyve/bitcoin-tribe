@@ -1,4 +1,4 @@
-name: Submit exact Bitcoin Tribe iOS 308 for public release
+name: Stage Bitcoin Tribe iOS 308 for App Review
 
 on:
   push:
@@ -12,11 +12,11 @@ concurrency:
 
 jobs:
   submit:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Preserve approved Bitcoin Tribe 307 export setting for iOS 308 and submit'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-submit-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Stage verified Bitcoin Tribe iOS 0.6.5 build 308 age rating'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
-      - name: Verify Apple processing and submit the exact version
+      - name: Record verified age descriptors and stage the exact version
         shell: bash
         env:
           TRIBE_PAYLOAD_TOKEN: ${{ secrets.ACCESS_TOKEN_GITHUB }}
@@ -33,14 +33,11 @@ jobs:
           const bundleID = "com.bithyve.tribe";
           const storeID = "6667112050";
           const release = "0.6.5";
-          const baseline = "0.6.4";
           const uploadStart = Date.parse("2026-12-04T04:18:00Z");
           const appPath = `/v1/apps/${storeID}`;
           const buildPath = `/v1/builds?filter[app]=${storeID}&filter[version]=308` +
             `&filter[preReleaseVersion.version]=${release}&filter[preReleaseVersion.platform]=IOS` +
             "&fields[builds]=version,uploadedDate,processingState,expired,buildAudienceType,usesNonExemptEncryption&limit=2";
-          const submitStates = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW", "ACCEPTED",
-            "PENDING_APPLE_RELEASE", "PROCESSING_FOR_DISTRIBUTION", "READY_FOR_DISTRIBUTION", "READY_FOR_SALE"]);
           const editableStates = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW"]);
           const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
           let stage = "credentials";
@@ -185,162 +182,80 @@ jobs:
               console.log("asc_build_308_verified=valid_app_store_eligible");
 
               stage = "versions";
-              const versionFields = "platform,versionString,appVersionState,releaseType,copyright";
-              const versions = rows(await get(`${appPath}/appStoreVersions?filter[platform]=IOS` +
-                `&filter[versionString]=${release},${baseline}&fields[appStoreVersions]=${versionFields}&limit=4`),
+              const found = rows(await get(`${appPath}/appStoreVersions?filter[platform]=IOS` +
+                `&filter[versionString]=${release}&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=2`),
                 "appStoreVersions");
-              const exact = versions.filter(row => row.attributes?.versionString === release && row.attributes?.platform === "IOS");
-              const prior = versions.filter(row => row.attributes?.versionString === baseline && row.attributes?.platform === "IOS");
-              requireCondition(exact.length <= 1 && prior.length === 1, "ambiguous_target_or_missing_0_6_4");
-              const priorID = identifier(prior[0].id);
-              let version = exact[0];
-              if (!version) {
-                stage = "create_version";
-                const baseCopyright = prior[0].attributes.copyright;
-                const storeAttributes = { platform: "IOS", versionString: release, releaseType: "AFTER_APPROVAL" };
-                if (typeof baseCopyright === "string" && baseCopyright.length > 0) storeAttributes.copyright = baseCopyright;
-                version = resource("appStoreVersions", await post("/v1/appStoreVersions", {
-                  type: "appStoreVersions", attributes: storeAttributes, relationships: { app: linkage("apps", storeID) },
-                }));
-                console.log("asc_store_version_065_created=true");
-              }
-              requireCondition(version.attributes.platform === "IOS" && version.attributes.versionString === release,
-                "unexpected_app_store_version");
+              requireCondition(found.length === 1 && found[0].attributes?.platform === "IOS" &&
+                found[0].attributes?.versionString === release, "existing_exact_draft_not_unique");
+              const version = found[0];
+              requireCondition(editableStates.has(versionState(version)) && version.attributes.releaseType === "AFTER_APPROVAL",
+                "draft_or_release_type_changed");
               const versionID = identifier(version.id);
               const versionPath = `/v1/appStoreVersions/${versionID}`;
-              stage = "build_linkage";
-              const attached = (await get(`${versionPath}/relationships/build`, [200, 404])).data;
-              requireCondition(attached === null || (attached?.type === "builds" && attached.id === buildID),
-                "different_build_already_attached");
-              if (submitStates.has(versionState(version))) {
-                requireCondition(attached?.id === buildID && version.attributes.releaseType === "AFTER_APPROVAL",
-                  "mismatched_existing_submitted_version");
-                console.log(`asc_public_release_state=${versionState(version)}`);
-                return;
-              }
-              requireCondition(editableStates.has(versionState(version)), "app_store_version_not_editable");
-
-              stage = "release_policy";
-              if (version.attributes.releaseType !== "AFTER_APPROVAL") {
-                const updated = resource("appStoreVersions", await patch(versionPath, {
-                  type: "appStoreVersions", id: versionID, attributes: { releaseType: "AFTER_APPROVAL" },
-                }));
-                requireCondition(updated.attributes.releaseType === "AFTER_APPROVAL", "release_policy_not_verified");
-              }
               console.log("asc_release_type=AFTER_APPROVAL");
 
+              stage = "build_linkage";
+              const attached = (await get(`${versionPath}/relationships/build`)).data;
+              requireCondition(attached?.type === "builds" && attached.id === buildID, "exact_build_308_not_linked");
+              console.log("asc_build_308_linked=true");
+
               stage = "localizations";
-              const localFields = "locale,description,keywords,marketingUrl,promotionalText,supportUrl,whatsNew";
-              const localizations = async id => rows(await get(`/v1/appStoreVersions/${id}/appStoreVersionLocalizations` +
-                `?fields[appStoreVersionLocalizations]=${localFields}&limit=100`), "appStoreVersionLocalizations");
-              const currentLocales = await localizations(versionID);
-              const previousLocales = await localizations(priorID);
-              const englishLocales = new Set([...currentLocales, ...previousLocales].map(row => row.attributes?.locale)
-                .filter(value => typeof value === "string" && /^en-[A-Z]{2}$/.test(value)));
-              const englishLocale = englishLocales.has(primaryLocale) ? primaryLocale :
-                englishLocales.has("en-US") ? "en-US" : englishLocales.size === 1 ? englishLocales.values().next().value : null;
-              requireCondition(englishLocale, "authoritative_english_locale_missing_or_ambiguous");
-              const matchingLocale = values => values.filter(row => row.attributes?.locale === englishLocale);
-              const [currentLocale, ...otherLocales] = matchingLocale(currentLocales);
-              requireCondition(otherLocales.length === 0, "ambiguous_english_locale");
-              if (!currentLocale) {
-                const old = matchingLocale(previousLocales);
-                requireCondition(old.length === 1 && old[0].attributes.description && old[0].attributes.supportUrl,
-                  "authoritative_english_metadata_missing");
-                const { description, keywords, marketingUrl, promotionalText, supportUrl } = old[0].attributes;
-                await post("/v1/appStoreVersionLocalizations", {
-                  type: "appStoreVersionLocalizations",
-                  attributes: { locale: englishLocale, description, keywords, marketingUrl, promotionalText, supportUrl, whatsNew: notes },
-                  relationships: { appStoreVersion: linkage("appStoreVersions", versionID) },
-                });
-              } else if (currentLocale.attributes.whatsNew !== notes) {
-                await patch(`/v1/appStoreVersionLocalizations/${identifier(currentLocale.id)}`, {
-                  type: "appStoreVersionLocalizations", id: currentLocale.id, attributes: { whatsNew: notes },
-                });
-              }
-              console.log(`asc_release_notes_applied=true locale=${englishLocale}`);
+              const localizations = rows(await get(`${versionPath}/appStoreVersionLocalizations` +
+                "?fields[appStoreVersionLocalizations]=locale,whatsNew&limit=100"), "appStoreVersionLocalizations");
+              const english = localizations.filter(row => row.attributes?.locale === "en-GB");
+              requireCondition(primaryLocale === "en-GB" && english.length === 1 && english[0].attributes.whatsNew === notes,
+                "approved_english_notes_not_verified");
+              console.log("asc_release_notes_applied=true locale=en-GB");
 
               stage = "export_compliance";
-              if (attributes.usesNonExemptEncryption !== false) {
-                const declarationFields = "appEncryptionDeclarationState";
-                const declaration = (await get(`/v1/builds/${buildID}/appEncryptionDeclaration` +
-                  `?fields[appEncryptionDeclarations]=${declarationFields}`, [200, 404])).data;
-                if (declaration?.type !== "appEncryptionDeclarations" ||
-                    declaration.attributes?.appEncryptionDeclarationState !== "APPROVED") {
-                  const oldBuild = (await get(`/v1/appStoreVersions/${priorID}/build` +
-                    "?fields[builds]=version,usesNonExemptEncryption", [200, 404])).data;
-                  const priorFlag = oldBuild?.attributes?.usesNonExemptEncryption;
-                  const newFlag = attributes.usesNonExemptEncryption;
-                  console.log(`asc_prior_064_nonexempt=${typeof priorFlag === "boolean" ? priorFlag : "unknown"}`);
-                  console.log(`asc_build_308_nonexempt=${typeof newFlag === "boolean" ? newFlag : "unknown"}`);
-                  requireCondition(declaration === null && newFlag == null &&
-                    ["READY_FOR_DISTRIBUTION", "READY_FOR_SALE"].includes(versionState(prior[0])) &&
-                    oldBuild?.type === "builds" && oldBuild.attributes?.version === "307" && priorFlag === false,
-                    "build_308_export_setting_cannot_inherit_published_307");
-                  stage = "preserve_export_setting";
-                  const buildResource = `/v1/builds/${buildID}`;
-                  const updated = resource("builds", await patch(buildResource, {
-                    type: "builds", id: buildID, attributes: { usesNonExemptEncryption: priorFlag },
-                  }));
-                  requireCondition(updated.id === buildID && updated.attributes?.usesNonExemptEncryption === false,
-                    "build_308_export_update_not_verified");
-                  const readback = resource("builds", await get(`${buildResource}?fields[builds]=version,usesNonExemptEncryption`));
-                  requireCondition(readback.id === buildID && readback.attributes?.version === "308" &&
-                    readback.attributes?.usesNonExemptEncryption === false, "build_308_export_readback_not_verified");
-                  console.log("asc_export_compliance=preserved_published_307_exemption");
-                } else {
-                  console.log("asc_export_compliance=existing_approved_308_declaration");
-                }
-              } else {
-                console.log("asc_export_compliance=apple_308_nonexempt_false");
-              }
-
-              stage = "build_linkage";
-              if (!attached) {
-                requireCondition(versionState(version) === "PREPARE_FOR_SUBMISSION", "draft_already_in_review_group");
-                await patch(`${versionPath}/relationships/build`, { type: "builds", id: buildID }, [204]);
-                const linked = (await get(`${versionPath}/relationships/build`)).data;
-                requireCondition(linked?.type === "builds" && linked.id === buildID, "build_linkage_not_verified");
-              }
-              console.log("asc_build_308_linked=true");
+              requireCondition(attributes.usesNonExemptEncryption === false, "verified_308_export_setting_changed");
+              console.log("asc_export_compliance=apple_308_nonexempt_false");
 
               stage = "review_detail";
               const contactKeys = ["contactFirstName", "contactLastName", "contactPhone", "contactEmail"];
-              const reviewFields = [...contactKeys, "demoAccountRequired", "demoAccountName", "demoAccountPassword", "notes"];
-              const getDetails = async id => (await get(`/v1/appStoreVersions/${id}/appStoreReviewDetail` +
-                `?fields[appStoreReviewDetails]=${reviewFields.join(",")}`, [200, 404])).data;
-              const validDetails = detail => detail?.type === "appStoreReviewDetails" &&
+              const reviewFields = [...contactKeys, "demoAccountRequired", "demoAccountName", "demoAccountPassword"];
+              const detail = (await get(`${versionPath}/appStoreReviewDetail` +
+                `?fields[appStoreReviewDetails]=${reviewFields.join(",")}`)).data;
+              requireCondition(detail?.type === "appStoreReviewDetails" &&
                 contactKeys.every(field => typeof detail.attributes?.[field] === "string" && detail.attributes[field].length > 0) &&
                 typeof detail.attributes.demoAccountRequired === "boolean" &&
-                (!detail.attributes.demoAccountRequired || (detail.attributes.demoAccountName && detail.attributes.demoAccountPassword));
-              let detail = await getDetails(versionID);
-              if (!validDetails(detail)) {
-                const reviewed = await getDetails(priorID);
-                requireCondition(validDetails(reviewed), "authoritative_review_contact_or_demo_account_missing");
-                const existing = detail?.attributes ?? {};
-                const preserved = Object.fromEntries(reviewFields.flatMap(field => {
-                  const current = existing[field];
-                  const value = current == null || (typeof current === "string" && !current.trim())
-                    ? reviewed.attributes[field] : current;
-                  return value === undefined || value === null ? [] : [[field, value]];
-                }));
-                requireCondition(validDetails({ type: "appStoreReviewDetails", attributes: preserved }),
-                  "inherited_review_contact_or_demo_account_incomplete");
-                if (detail) {
-                  const detailID = identifier(detail.id);
-                  await patch(`/v1/appStoreReviewDetails/${detailID}`, {
-                    type: "appStoreReviewDetails", id: detailID, attributes: preserved,
-                  });
-                } else {
-                  await post("/v1/appStoreReviewDetails", {
-                    type: "appStoreReviewDetails", attributes: preserved,
-                    relationships: { appStoreVersion: linkage("appStoreVersions", versionID) },
-                  });
-                }
-                detail = await getDetails(versionID);
-                requireCondition(validDetails(detail), "review_contact_copy_not_verified");
-              }
+                (!detail.attributes.demoAccountRequired || (detail.attributes.demoAccountName && detail.attributes.demoAccountPassword)),
+                "existing_review_contact_or_demo_account_changed");
               console.log("asc_existing_review_contact_present=true");
+
+              stage = "age_declaration";
+              const appInfos = rows(await get(`${appPath}/appInfos?fields[appInfos]=state,appStoreState,appStoreAgeRating&limit=20`),
+                "appInfos");
+              const candidates = appInfos.filter(info => (info.attributes?.state ?? info.attributes?.appStoreState) ===
+                "PREPARE_FOR_SUBMISSION");
+              requireCondition(candidates.length === 1, "editable_app_info_not_unique");
+              const editableAppInfo = candidates[0];
+              const newDescriptors = ["sharedLocation", "datingAndRelationships"];
+              const ageFields = [...newDescriptors, "ageRatingOverride", "ageRatingOverrideV2", "messagingAndChat",
+                "kidsAgeBand", "socialMedia", "socialMediaAgeRestricted", "userGeneratedContent", "unrestrictedWebAccess"];
+              const agePath = `/v1/appInfos/${identifier(editableAppInfo.id)}/ageRatingDeclaration` +
+                `?fields[ageRatingDeclarations]=${ageFields.join(",")}`;
+              const age = resource("ageRatingDeclarations", await get(agePath));
+              requireCondition(newDescriptors.every(field => Object.hasOwn(age.attributes, field) &&
+                (age.attributes[field] === null || age.attributes[field] === false)), "unexpected_new_age_answer");
+              const oldFields = ageFields.filter(field => !newDescriptors.includes(field));
+              requireCondition(age.attributes.ageRatingOverride === "SEVENTEEN_PLUS" &&
+                age.attributes.ageRatingOverrideV2 === "EIGHTEEN_PLUS" &&
+                age.attributes.messagingAndChat === true, "unexpected_existing_age_answers");
+              const missing = newDescriptors.filter(field => age.attributes[field] === null);
+              if (missing.length) {
+                stage = "age_declaration_update";
+                await patch(`/v1/ageRatingDeclarations/${age.id}`, {
+                  type: "ageRatingDeclarations", id: age.id,
+                  attributes: Object.fromEntries(missing.map(field => [field, false])),
+                });
+              }
+              stage = "age_declaration_verify";
+              const ageReadback = resource("ageRatingDeclarations", await get(agePath));
+              requireCondition(ageReadback.id === age.id && newDescriptors.every(field => ageReadback.attributes[field] === false) &&
+                oldFields.every(field => ageReadback.attributes[field] === age.attributes[field]), "age_readback_conflict");
+              console.log("asc_age_new_descriptors=sharedLocation:false,datingAndRelationships:false");
+              console.log("asc_age_prior_answers_preserved=true");
 
               stage = "review_inventory";
               const activeStates = "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING";
@@ -348,13 +263,14 @@ jobs:
                 "&fields[reviewSubmissions]=platform,state,appStoreVersionForReview&include=appStoreVersionForReview&limit=30"),
                 "reviewSubmissions");
               const own = reviews.filter(review => review.relationships?.appStoreVersionForReview?.data?.id === versionID);
-              requireCondition(reviews.length === own.length && own.length <= 1, "unrelated_or_ambiguous_active_ios_review");
-              let review = own[0];
-              if (!review) {
-                stage = "create_review";
-                review = resource("reviewSubmissions", await post("/v1/reviewSubmissions", {
-                  type: "reviewSubmissions", attributes: { platform: "IOS" }, relationships: { app: linkage("apps", storeID) },
-                }));
+              requireCondition(reviews.length === 1 && own.length === 1, "existing_308_draft_not_unique");
+              const review = own[0];
+              requireCondition(review.attributes?.state === "READY_FOR_REVIEW", "existing_ios_review_not_ready");
+              stage = "review_items";
+              const itemPath = `/v1/reviewSubmissions/${identifier(review.id)}/items` +
+                "?fields[reviewSubmissionItems]=appStoreVersion&limit=5";
+              const existingItems = rows(await get(itemPath), "reviewSubmissionItems");
+              if (!existingItems.length) {
                 stage = "add_review_item";
                 await post("/v1/reviewSubmissionItems", {
                   type: "reviewSubmissionItems", relationships: {
@@ -362,24 +278,12 @@ jobs:
                     appStoreVersion: linkage("appStoreVersions", versionID),
                   },
                 });
-              } else if (["WAITING_FOR_REVIEW", "IN_REVIEW"].includes(review.attributes?.state)) {
-                console.log(`asc_public_release_state=${review.attributes.state}`);
-                return;
-              } else {
-                requireCondition(review.attributes?.state === "READY_FOR_REVIEW", "existing_ios_review_not_ready");
               }
-              stage = "review_items";
-              const items = rows(await get(`/v1/reviewSubmissions/${identifier(review.id)}/items` +
-                "?fields[reviewSubmissionItems]=appStoreVersion&limit=5"), "reviewSubmissionItems");
+              stage = "review_staging_verify";
+              const items = rows(await get(itemPath), "reviewSubmissionItems");
               requireCondition(items.length === 1 &&
                 items[0].relationships?.appStoreVersion?.data?.id === versionID, "unexpected_review_items");
-              stage = "submit_review";
-              const submitted = resource("reviewSubmissions", await patch(`/v1/reviewSubmissions/${review.id}`, {
-                type: "reviewSubmissions", id: review.id, attributes: { submitted: true },
-              }));
-              const submittedState = submitted.attributes?.state;
-              requireCondition(["WAITING_FOR_REVIEW", "IN_REVIEW"].includes(submittedState), "submitted_review_state_unverified");
-              console.log(`asc_public_release_state=${submittedState}`);
+              console.log("asc_review_staged=true state=READY_FOR_REVIEW exact_items=1 submitted=false");
             } catch {
               console.log(`asc_submission_failed_stage=${stage}`);
               process.exitCode = 1;
