@@ -90,8 +90,8 @@ def node_text(node):
     ).strip()
 
 
-def wait_for(phase, predicate):
-    for _ in range(8):
+def wait_for(phase, predicate, attempts=8):
+    for _ in range(attempts):
         elements = accessibility(phase)
         if predicate(elements):
             return elements
@@ -132,6 +132,11 @@ def exact_observed_url(nodes):
             except ValueError:
                 continue
     return False
+
+
+def has_policy(ui):
+    text = " ".join(map(node_text, ui)).casefold()
+    return all(section.casefold() in text for section in POLICY_SECTIONS)
 
 
 def preflight():
@@ -182,11 +187,18 @@ def preflight():
     (WORK / "device").write_text(udid)
     command("boot", "xcrun", "simctl", "boot", udid, timeout=45)
     command("bootstatus", "xcrun", "simctl", "bootstatus", udid, "-b", timeout=165)
-    command("stock_launch", "xcrun", "simctl", "launch", udid, "com.apple.Preferences", timeout=35)
-    wait_for("stock_settings_ax", lambda ui: exact_label(ui, "General"))
-    command("stock_tap", exe, "tap", "--label", "General", "--udid", udid)
-    wait_for("stock_settings_navigation", lambda ui: exact_label(ui, "About"))
-    print("ios_privacy_stock_ui=pass device=iPhone16 runtime=26.4 xcode=26.4.1", flush=True)
+    print("ios_privacy_simulator_boot=pass device=iPhone16 runtime=26.4 xcode=26.4.1", flush=True)
+    command("system_policy_openurl", "xcrun", "simctl", "openurl", udid, PRIVACY_LINK, timeout=30)
+    print("ios_privacy_system_openurl=accepted", flush=True)
+    wait_for("system_policy_content", has_policy, attempts=4)
+    print("ios_privacy_system_browser_content=pass", flush=True)
+    # Clear the preflight page so it cannot satisfy the later in-app link assertion.
+    command(
+        "system_home_openurl", "xcrun", "simctl", "openurl", udid,
+        "https://www.bitcointribe.app/", timeout=30,
+    )
+    wait_for("system_home_content", lambda ui: bool(ui) and not has_policy(ui), attempts=4)
+    print("ios_privacy_stock_ui=pass mode=system_browser", flush=True)
 
 
 def smoke(product):
@@ -220,10 +232,6 @@ def smoke(product):
     wait_for("prewallet_privacy_visible", lambda ui: exact_label(ui, "Privacy Policy"))
     command("prewallet_privacy_tap", axe_path(), "tap", "--label", "Privacy Policy", "--udid", udid)
     print("ios_privacy_prewallet_tap=pass app=0.6.5_309", flush=True)
-
-    def has_policy(ui):
-        text = " ".join(map(node_text, ui))
-        return all(section.casefold() in text.casefold() for section in POLICY_SECTIONS)
 
     displayed = wait_for("policy_page_content", has_policy)
     print("ios_privacy_policy_content=pass", flush=True)

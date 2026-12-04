@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   simulator-smoke:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-simulator-privacy-309' && github.event_name == 'push' && github.event.head_commit.message == 'Test the exact Tribe iOS 309 privacy link' }}
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-simulator-privacy-309' && github.event_name == 'push' && github.event.head_commit.message == 'Test the exact Tribe iOS 309 privacy link through Safari' }}
     runs-on: macos-26
     timeout-minutes: 65
     env:
@@ -22,7 +22,7 @@ jobs:
           path: qa-tools
           persist-credentials: false
 
-      - name: Validate live policy and native iPhone 16 UI before fetching inputs
+      - name: Validate the policy in Safari on the disposable iPhone 16 before fetching inputs
         shell: bash
         run: python3 qa-tools/ci/tribe-build/smoke-ios-privacy.py preflight
 
