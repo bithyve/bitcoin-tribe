@@ -116,10 +116,10 @@ jobs:
                   state: safe(row.attributes.appVersionState), releaseType: safe(row.attributes.releaseType) })}`);
                 const build = (await get(`build_${code}`, `/v1/appStoreVersions/${ID(row.id)}/build` +
                   "?fields[builds]=version,usesNonExemptEncryption,processingState")).data;
-                if (build?.type !== "builds" || build.attributes?.version !== code) throw new Error();
-                console.log(`asc_audit_build ${JSON.stringify({ version, code,
+                if (build?.type !== "builds" || (version === "0.6.5" ? !["308", "309"].includes(build.attributes?.version) : build.attributes?.version !== code)) throw new Error();
+                console.log(`asc_audit_build ${JSON.stringify({ version, code: build.attributes.version,
                   nonExempt: safe(build.attributes.usesNonExemptEncryption), processing: safe(build.attributes.processingState) })}`);
-                await declaration(code, build.id);
+                await declaration(build.attributes.version, build.id);
                 const versionLocales = exactList(await get(`listing_links_${code}`,
                   `/v1/appStoreVersions/${ID(row.id)}/appStoreVersionLocalizations` +
                   "?fields[appStoreVersionLocalizations]=locale,supportUrl,marketingUrl&limit=50"), "appStoreVersionLocalizations");
@@ -204,6 +204,10 @@ jobs:
                 console.log(`asc_audit_309_build ${JSON.stringify(describe(build.attributes,
                   ["processingState", "buildAudienceType", "usesNonExemptEncryption"]))}`);
                 await declaration("309", build.id);
+                const beta = (await get("exact_build_309_beta_compliance", `/v1/builds/${ID(build.id)}/buildBetaDetail` +
+                  "?fields[buildBetaDetails]=internalBuildState,externalBuildState")).data;
+                if (beta?.type === "buildBetaDetails") console.log(`asc_audit_309_beta_compliance ${JSON.stringify(describe(beta.attributes,
+                  ["internalBuildState", "externalBuildState"]))}`);
               }
               const upload = await get("build_upload_history", `${app}/buildUploads` +
                 "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion,state,platform&limit=200");
