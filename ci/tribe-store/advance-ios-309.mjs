@@ -6,7 +6,7 @@ const bundle = 'com.bithyve.tribe';
 const active = 'READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,CANCELING,COMPLETING';
 const declarationFields = 'appDescription,usesEncryption,exempt,containsProprietaryCryptography,containsThirdPartyCryptography,availableOnFrenchStore,appEncryptionDeclarationState,documentType';
 const answers = {
-  appDescription: 'Bitcoin Tribe is a self-custodial Bitcoin and RGB asset wallet. It uses public third-party cryptography outside Apple’s OS: XChaCha20-Poly1305 (published CFRG Internet-Draft draft-irtf-cfrg-xchacha-03) and scrypt (RFC 7914) for RGB wallet backups and recovery, and AES (FIPS 197, CryptoJS) for local data-key protection. It also uses publicly documented Noise and libsodium cryptography for peer-to-peer messaging. No proprietary cryptographic algorithms are implemented.',
+  appDescription: "Bitcoin/RGB wallet. Outside Apple's OS: published XChaCha20-Poly1305 (CFRG draft) and scrypt for backups, CryptoJS AES for local keys, and public Noise/libsodium for P2P messaging. No proprietary crypto.",
   containsThirdPartyCryptography: true,
   containsProprietaryCryptography: false,
   availableOnFrenchStore: false,
@@ -69,6 +69,9 @@ async function run(operation) {
     ];
     const inputs = errors.flatMap(row => [row.title, row.detail]).filter(note => typeof note === 'string');
     const category = known.find(([, expression]) => inputs.some(note => expression.test(note)))?.[0] ?? 'other';
+    const appDescriptionLimit = errors.filter(row => row.source?.pointer === '/data/attributes/appDescription')
+      .map(row => /(?:maximum|at most|fewer than|less than|limited to)\s*(\d{2,4})\s*characters/i.exec(row.detail ?? '')?.[1]).find(Boolean);
+    if (appDescriptionLimit) console.log(`ios_309_description_character_limit=${appDescriptionLimit}`);
     console.log(`ios_309_release_api_error stage=${label} codes=${codes.slice(0, 8).join(',') || 'none'} classification=${category}`);
     throw new Error('apple_api_rejected');
   }
