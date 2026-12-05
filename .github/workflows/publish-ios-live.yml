@@ -1,18 +1,18 @@
-name: Read Bitcoin Tribe iOS 308 App Store readiness
+name: Read Bitcoin Tribe iOS 309 App Store readiness
 
 on:
   push:
-    branches: [qa/tribe-ios-privacy-readonly-308]
+    branches: [qa/tribe-ios-store-audit-309]
 
 permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-privacy-readonly-308' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Tribe 308 iOS disclosure links'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-store-audit-309' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Tribe 309 App Store and France state'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
-      - name: Read declarations, pending review and public listing links
+      - name: Read exact build availability, declarations, review and France
         shell: bash
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
@@ -192,9 +192,52 @@ jobs:
                   includedVersions: included.filter(value => value.type === "appStoreVersions").map(versionName) })}`);
               }
             }
-            const results = await Promise.allSettled([appDeclarations(), builds(), privacy(), reviews()]);
+            async function candidate() {
+              const result = await get("exact_build_309", `/v1/builds?filter[app]=${appId}&filter[version]=309` +
+                "&filter[preReleaseVersion.version]=0.6.5&filter[preReleaseVersion.platform]=IOS" +
+                "&fields[builds]=version,processingState,buildAudienceType,usesNonExemptEncryption&limit=5");
+              const rows = exactList(result, "builds");
+              if (rows.length > 1 || rows.some(row => row.attributes?.version !== "309")) throw new Error();
+              console.log(`asc_audit_309_build_count=${rows.length}`);
+              for (const build of rows) {
+                console.log(`asc_audit_309_build ${JSON.stringify(describe(build.attributes,
+                  ["processingState", "buildAudienceType", "usesNonExemptEncryption"]))}`);
+                await declaration("309", build.id);
+              }
+              const upload = await get("build_upload_history", `${app}/buildUploads` +
+                "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion,state,platform&limit=200");
+              if (upload.data == null) {
+                console.log("asc_audit_309_upload_history=unavailable");
+                return;
+              }
+              if (!Array.isArray(upload.data) || upload.data.some(row => row.type !== "buildUploads")) throw new Error();
+              const pending = upload.data.filter(row => row.attributes?.cfBundleVersion === "309" &&
+                row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
+              console.log(`asc_audit_309_upload_history_count=${pending.length} complete=${upload.links?.next == null}`);
+              for (const row of pending) console.log(`asc_audit_309_upload_state=${safe(row.attributes?.state?.state ?? row.attributes?.state)}`);
+            }
+            async function france() {
+              const availability = (await get("app_availability", `${app}/appAvailabilityV2` +
+                "?fields[appAvailabilities]=availableInNewTerritories")).data;
+              if (availability?.type !== "appAvailabilities") throw new Error();
+              const all = exactList(await get("app_territory_availability", `/v2/appAvailabilities/${ID(availability.id)}/territoryAvailabilities` +
+                "?fields[territoryAvailabilities]=available,contentStatuses,territory&include=territory&fields[territories]=currency&limit=200"),
+                "territoryAvailabilities");
+              const current = all.filter(row => row.relationships?.territory?.data?.id === "FRA");
+              if (current.length !== 1) throw new Error();
+              console.log(`asc_audit_france_available=${safe(current[0].attributes?.available)}`);
+              const statuses = current[0].attributes?.contentStatuses;
+              console.log(`asc_audit_france_content_status_count=${Array.isArray(statuses) ? statuses.length : "unknown"}`);
+            }
+            async function betaGroups() {
+              const data = exactList(await get("beta_groups", `${app}/betaGroups` +
+                "?fields[betaGroups]=isInternalGroup,hasAccessToAllBuilds,publicLinkEnabled&limit=200"), "betaGroups");
+              const automatic = data.filter(row => row.attributes?.hasAccessToAllBuilds === true);
+              console.log(`asc_audit_beta_groups count=${data.length} automatic_internal=${automatic.filter(row => row.attributes.isInternalGroup === true).length} automatic_external=${automatic.filter(row => row.attributes.isInternalGroup === false).length}`);
+            }
+            const results = await Promise.allSettled([appDeclarations(), builds(), privacy(), reviews(), candidate(), france(), betaGroups()]);
             for (const [index, result] of results.entries()) {
-              const stage = ["app_declarations", "builds", "privacy", "reviews"][index];
+              const stage = ["app_declarations", "builds", "privacy", "reviews", "candidate", "france", "beta_groups"][index];
               console.log(`asc_audit_result stage=${stage} status=${result.status}`);
               if (result.status === "rejected") process.exitCode = 1;
             }
