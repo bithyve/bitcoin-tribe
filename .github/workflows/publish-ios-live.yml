@@ -58,7 +58,8 @@ jobs:
             async function get(stage, path) {
               const now = Math.floor(Date.now() / 1000);
               const meta = { alg: "ES256", kid: keyId, typ: "JWT" };
-              const claims = { iss: issuer, aud: "appstoreconnect-v1", iat: now, exp: now + 120, scope: [`GET ${path}`] };
+              const claims = { iss: issuer, aud: "appstoreconnect-v1", iat: now, exp: now + 120 };
+              if (stage !== "build_upload_history") claims.scope = [`GET ${path}`];
               const message = `${encode(meta)}.${encode(claims)}`;
               const signature = sign("sha256", Buffer.from(message),
                 { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
@@ -211,7 +212,7 @@ jobs:
                 return;
               }
               if (!Array.isArray(upload.data) || upload.data.some(row => row.type !== "buildUploads")) throw new Error();
-              const pending = upload.data.filter(row => row.attributes?.cfBundleVersion === "309" &&
+              const pending = upload.data.filter(row => String(row.attributes?.cfBundleVersion) === "309" &&
                 row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
               console.log(`asc_audit_309_upload_history_count=${pending.length} complete=${upload.links?.next == null}`);
               for (const row of pending) console.log(`asc_audit_309_upload_state=${safe(row.attributes?.state?.state ?? row.attributes?.state)}`);
