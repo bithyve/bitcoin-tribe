@@ -1,8 +1,8 @@
-name: Update only the France storefront for exact Tribe 309
+name: Record exact Tribe 309 third-party encryption disclosure
 
 'on':
   push:
-    branches: [qa/tribe-ios-france-exact-309]
+    branches: [qa/tribe-ios-crypto-exact-309]
 
 permissions:
   contents: read
@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  france-only:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-france-exact-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Remove only France for verified Tribe iOS 309'
+  declaration-only:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-crypto-exact-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Record exact 309 public third-party encryption with France storefront excluded'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -23,9 +23,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Verify exact unsubmitted build and update only France
+      - name: Verify exact unsubmitted 309 and record the approved truthful disclosure
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: node ci/tribe-store/advance-ios-309.mjs france
+        run: node ci/tribe-store/advance-ios-309.mjs declaration

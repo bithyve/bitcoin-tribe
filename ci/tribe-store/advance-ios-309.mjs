@@ -131,6 +131,15 @@ async function run(operation) {
   async function link(build) {
     return (await get('build_declaration', `/v1/builds/${id(build.id)}/appEncryptionDeclaration?fields[appEncryptionDeclarations]=${declarationFields}`)).data;
   }
+  async function betaStatus(build) {
+    const info = (await get('build_compliance_status', `/v1/builds/${id(build.id)}/buildBetaDetail` +
+      '?fields[buildBetaDetails]=internalBuildState,externalBuildState')).data;
+    require(info?.type === 'buildBetaDetails', 'compliance_status_unknown');
+    const states = [info.attributes?.internalBuildState, info.attributes?.externalBuildState];
+    require(states.every(value => safe(value) !== null), 'compliance_status_unknown');
+    console.log(`ios_309_encryption_build_status internal=${safe(states[0])} external=${safe(states[1])}`);
+    return states;
+  }
   const match = row => row?.type === 'appEncryptionDeclarations' && Object.entries(answers).every(([k, v]) => row.attributes?.[k] === v);
   const approved = row => match(row) && row.attributes.appEncryptionDeclarationState === 'APPROVED' && row.attributes.usesEncryption === true;
   phase = 'preflight';
@@ -175,6 +184,7 @@ async function run(operation) {
     phase = 'exact_encryption_declaration';
     if (approved(linked)) {
       console.log('ios_309_encryption_readback=approved_already_linked');
+      await betaStatus(before.build);
       return;
     }
     require(linked == null, 'different_build_declaration');
@@ -185,7 +195,8 @@ async function run(operation) {
         type: 'appEncryptionDeclarations', attributes: answers,
         relationships: { app: { data: { type: 'apps', id: appId } } },
       } } }, 201);
-      require(match(created.data), 'declaration_echo_mismatch');
+      require(created.data?.type === 'appEncryptionDeclarations', 'declaration_response_missing');
+      id(created.data.id);
       selected = only((await declarations()).filter(row => row.id === created.data.id && match(row)), 'declaration_readback_missing');
     } else {
       selected = only(visible.filter(match), 'declaration_conflict');
@@ -201,11 +212,13 @@ async function run(operation) {
     const confirmation = await link(before.build);
     require(confirmation?.id === selected.id && approved(confirmation), 'declaration_link_readback_missing');
     console.log('ios_309_encryption_readback=approved_linked_to_exact_309');
+    await betaStatus(before.build);
     return;
   }
 
   phase = 'submission_preconditions';
   require(approved(linked), 'declaration_not_approved_or_linked');
+  require((await betaStatus(before.build)).every(state => !/MISSING.*(EXPORT|COMPLIANCE)/.test(state)), 'export_compliance_missing');
   phase = 'submit_existing_review';
   await request('submit_exact_draft', `/v1/reviewSubmissions/${id(before.review.id)}`, { method: 'PATCH', body: { data: {
     type: 'reviewSubmissions', id: before.review.id, attributes: { submitted: true },
