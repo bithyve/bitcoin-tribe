@@ -1,25 +1,25 @@
-name: Upload exact Bitcoin Tribe iOS 308
+name: Upload exact Bitcoin Tribe iOS 309
 
 on:
   push:
-    branches: [qa/tribe-ios-upload-exact-308]
+    branches: [qa/tribe-ios-upload-exact-309]
 
 permissions: {}
 
 concurrency:
-  group: tribe-ios-upload-exact-308
+  group: tribe-ios-upload-exact-309
   cancel-in-progress: false
 
 jobs:
   upload:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-upload-exact-308' && github.event_name == 'push' && github.event.head_commit.message == 'Upload approved Bitcoin Tribe iOS 308 exact IPA'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-upload-exact-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Upload approved Bitcoin Tribe iOS 309 exact IPA'
     runs-on: macos-26
     timeout-minutes: 20
     env:
-      TRIBE_PAYLOAD_COMMIT: f0fb7452c3ea63f3ccfeda2df7471ac897b20d76
-      TRIBE_IPA_PATH: qa/release-308/tribe-308.ipa
-      TRIBE_IPA_SHA256: b52b10da70dbe61f6cef2666f30915225c3c4ceab8991a4d2a4cbd9588163078
-      TRIBE_IPA_SIZE: '51975389'
+      TRIBE_PAYLOAD_COMMIT: d8a0883731f543056ab5a3e0c5f47d08d7173baa
+      TRIBE_IPA_PATH: qa/release-309/tribe-309.ipa
+      TRIBE_IPA_SHA256: a1030ae706ebd765c5e1a35a45999d89ac25c1459f6773297868e1e25d39f009
+      TRIBE_IPA_SIZE: '51977357'
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
       - name: Fetch and verify the exact signed IPA
@@ -31,12 +31,14 @@ jobs:
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/tribe-ios-upload.XXXXXXXX")"
           printf 'TRIBE_UPLOAD_DIR=%s\n' "$work" >> "$GITHUB_ENV"
-          python3 - "$work/tribe-308.ipa" <<'PY'
+          python3 - "$work/tribe-309.ipa" <<'PY'
           import hashlib
+          from datetime import datetime, timezone
           import os
           from pathlib import Path
           import plistlib
           import re
+          import subprocess
           import sys
           import time
           import urllib.error
@@ -56,7 +58,7 @@ jobs:
               size = int(os.environ["TRIBE_IPA_SIZE"])
               if not re.fullmatch(r"[a-f0-9]{40}", commit) or not int(commit, 16) or not token:
                   raise ValueError()
-              if relative != "qa/release-308/tribe-308.ipa":
+              if relative != "qa/release-309/tribe-309.ipa":
                   raise ValueError()
               output = Path(sys.argv[1])
               request = urllib.request.Request(
@@ -86,11 +88,56 @@ jobs:
                       raise ValueError()
                   info = plistlib.loads(archive.read(matches[0]))
                   if (info.get("CFBundleIdentifier"), info.get("CFBundleShortVersionString"),
-                      info.get("CFBundleVersion")) != ("com.bithyve.tribe", "0.6.5", "308"):
+                      info.get("CFBundleVersion")) != ("com.bithyve.tribe", "0.6.5", "309"):
                       raise ValueError()
-                  if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
+                  if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"] or info.get("DTSDKName") != "iphoneos26.4":
                       raise ValueError()
-              print("asc_ipa_verified=true version=0.6.5 build=308")
+                  bundle = archive.read(matches[0].rsplit("/", 1)[0] + "/main.jsbundle")
+                  if hashlib.sha256(bundle).hexdigest() != "1a76ef314c0ab7e04e3b5d8233cbac3e9bb8677da8e41955e7a748df98818549":
+                      raise ValueError()
+                  if b"https://bitcointribe.app/privacy-policy/" not in bundle:
+                      raise ValueError()
+
+              def run(*args):
+                  return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=25)
+
+              stage = "ipa_signature"
+              expanded = output.parent / "expanded"
+              run("/usr/bin/ditto", "-x", "-k", output, expanded)
+              product = expanded / matches[0].rsplit("/", 1)[0]
+              run("/usr/bin/codesign", "--verify", "--strict", "--deep", product)
+              cert_path = output.parent / "signing-leaf-"
+              run("/usr/bin/codesign", "--display", f"--extract-certificates={cert_path}", product)
+              leaf = Path(str(cert_path) + "0").read_bytes()
+              if hashlib.sha256(leaf).hexdigest() != "98cd19dbbf66df0b54aecf482e3d974095ad32d32d07e5c21ba7865531f5eb50":
+                  raise ValueError()
+              cert = (output.parent / "signing-leaf-0")
+              run("/usr/bin/openssl", "x509", "-inform", "DER", "-in", cert, "-checkend", "0", "-noout")
+              if run("/usr/bin/xcrun", "lipo", "-archs", product / info["CFBundleExecutable"]).strip() != b"arm64":
+                  raise ValueError()
+
+              stage = "ipa_profile"
+              profile = plistlib.loads(run("/usr/bin/security", "cms", "-D", "-i", product / "embedded.mobileprovision"))
+              expiration = profile["ExpirationDate"].replace(tzinfo=timezone.utc)
+              if expiration <= datetime.now(timezone.utc) or leaf not in profile["DeveloperCertificates"]:
+                  raise ValueError()
+              if profile.get("ProvisionedDevices") or profile.get("ProvisionsAllDevices"):
+                  raise ValueError()
+              profile_ent = profile["Entitlements"]
+              actual = plistlib.loads(run("/usr/bin/codesign", "--display", "--entitlements", ":-", product))
+              expected_id = profile_ent["application-identifier"]
+              if expected_id not in {prefix + ".com.bithyve.tribe" for prefix in profile["ApplicationIdentifierPrefix"]}:
+                  raise ValueError()
+              if actual.get("application-identifier") != expected_id or actual.get("com.apple.developer.team-identifier") not in profile["TeamIdentifier"]:
+                  raise ValueError()
+              if actual.get("get-task-allow") or profile_ent.get("get-task-allow") or actual.get("aps-environment") != "production":
+                  raise ValueError()
+              if actual.get("com.apple.developer.associated-domains") != ["applinks:bitcointribe.app/app/prod"]:
+                  raise ValueError()
+              if expected_id not in actual.get("keychain-access-groups", []):
+                  raise ValueError()
+              print("asc_ipa_signature_verified=true profile_unexpired=true arm64=true iphoneos_sdk=26.4 hbc_privacy_exact=true")
+              print("asc_ipa_verified=true version=0.6.5 build=309")
               print(f"asc_ipa_sha256={digest}")
           except urllib.error.HTTPError as exc:
               print(f"asc_ipa_stage={stage} http={exc.code}")
@@ -117,7 +164,7 @@ jobs:
 
           const bundleID = "com.bithyve.tribe";
           const storeID = "6667112050";
-          const expiresAt = Date.parse("2026-12-04T11:00:22Z");
+          const expiresAt = Date.parse("2027-08-31T09:56:52Z");
           const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 
           async function run() {
@@ -149,8 +196,8 @@ jobs:
               async function get(path, name) {
                 const now = Math.floor(Date.now() / 1000);
                 const header = { alg: "ES256", kid: keyID, typ: "JWT" };
-                const claims = { iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1",
-                  scope: [`GET ${path}`] };
+                const claims = { iss: issuer, iat: now, exp: now + 120, aud: "appstoreconnect-v1" };
+                if (name !== "delivery_history") claims.scope = [`GET ${path}`];
                 const message = `${encode(header)}.${encode(claims)}`;
                 const signature = sign("sha256", Buffer.from(message),
                   { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
@@ -174,20 +221,32 @@ jobs:
 
               stage = "build_duplicate_check";
               const buildsPath = `/v1/builds?filter[app]=${storeID}` +
-                "&filter[version]=308&filter[preReleaseVersion.version]=0.6.5" +
+                "&filter[version]=309&filter[preReleaseVersion.version]=0.6.5" +
                 "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version,processingState&limit=2";
               function exactBuilds(document) {
                 if (!Array.isArray(document.data) || document.links?.next != null ||
                     document.data.length > 1 || document.data.some(row => row.type !== "builds" ||
-                    row.attributes?.version !== "308")) throw new Error();
+                    row.attributes?.version !== "309")) throw new Error();
                 return document.data;
               }
               const prior = exactBuilds(await get(buildsPath, "build_before"));
               if (prior.length) {
-                console.log("asc_upload_skipped=build_308_already_exists");
+                console.log("asc_upload_skipped=build_309_already_exists");
                 throw new Error();
               }
-              console.log("asc_build_308_absent=true");
+              console.log("asc_build_309_absent=true");
+              stage = "pending_delivery_check";
+              const history = await get(`/v1/apps/${storeID}/buildUploads` +
+                "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion,state,platform&limit=200", "delivery_history");
+              if (!Array.isArray(history.data) || history.links?.next != null ||
+                  history.data.some(row => row.type !== "buildUploads")) throw new Error();
+              const priorDelivery = history.data.some(row => String(row.attributes?.cfBundleVersion) === "309" &&
+                row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
+              if (priorDelivery) {
+                console.log("asc_upload_skipped=delivery_309_already_exists");
+                throw new Error();
+              }
+              console.log("asc_309_delivery_history_clear=true");
               stage = "expiry";
               if (Date.now() >= expiresAt) throw new Error();
               stage = "upload";
@@ -197,7 +256,7 @@ jobs:
               try {
                 console.log("asc_ipa_upload_invoked_once=true");
                 delivery = spawnSync("/usr/bin/xcrun", ["altool", "--upload-package",
-                  join(work, "tribe-308.ipa"), "--api-key", keyID, "--api-issuer", issuer,
+                  join(work, "tribe-309.ipa"), "--api-key", keyID, "--api-issuer", issuer,
                   "--p8-file-path", keyFile, "--output-format", "json"], {
                   stdio: ["ignore", log, log], timeout: 480000,
                 });
@@ -223,13 +282,13 @@ jobs:
                 const [build] = exactBuilds(await get(buildsPath, "build_after"));
                 const state = build?.attributes?.processingState;
                 if (build && validStates.has(state)) {
-                  console.log(`asc_build_308_processing_state=${state}`);
+                  console.log(`asc_build_309_processing_state=${state}`);
                   if (state === "VALID") return;
                   if (state === "FAILED" || state === "INVALID") throw new Error();
                 }
                 await new Promise(resolve => setTimeout(resolve, 15000));
               }
-              console.log("asc_build_308_processing_state=WAITING");
+              console.log("asc_build_309_processing_state=WAITING");
             } catch {
               console.log(`asc_failed_stage=${stage}`);
               process.exitCode = 1;
