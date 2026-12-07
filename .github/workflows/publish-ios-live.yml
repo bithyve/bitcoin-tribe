@@ -223,11 +223,43 @@ jobs:
                 return;
               }
               if (!Array.isArray(upload.data) || upload.data.some(row => row.type !== "buildUploads")) throw new Error();
+              for (const number of ["300", "310"]) {
+                const matching = upload.data.filter(row => String(row.attributes?.cfBundleVersion) === number);
+                console.log(`asc_audit_exact_requested_delivery_count code=${number} count=${matching.length} complete=${upload.links?.next == null}`);
+                for (const row of matching) console.log(`asc_audit_exact_requested_delivery ${JSON.stringify({ number,
+                  train: safe(row.attributes.cfBundleShortVersionString), platform: safe(row.attributes.platform),
+                  state: safe(row.attributes.state?.state ?? row.attributes.state) })}`);
+              }
               for (const code of ["309", "310"]) {
                 const pending = upload.data.filter(row => String(row.attributes?.cfBundleVersion) === code &&
                   row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
                 console.log(`asc_audit_${code}_upload_history_count=${pending.length} complete=${upload.links?.next == null}`);
                 for (const row of pending) console.log(`asc_audit_${code}_upload_state=${safe(row.attributes?.state?.state ?? row.attributes?.state)}`);
+              }
+            }
+            async function exactRequested() {
+              const report = await get("builds_300_and_310_all_trains", `/v1/builds?filter[app]=${appId}&filter[version]=300,310` +
+                "&include=preReleaseVersion,appStoreVersion&fields[preReleaseVersions]=version,platform" +
+                "&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType" +
+                "&fields[builds]=version,processingState,buildAudienceType,expired,usesNonExemptEncryption,preReleaseVersion,appStoreVersion&limit=20");
+              const rows = exactList(report, "builds");
+              if (rows.some(row => !["300", "310"].includes(row.attributes?.version))) throw new Error();
+              const included = Array.isArray(report.included) ? report.included : [];
+              const related = (row, key, type) => included.find(x => x.type === type && x.id === row.relationships?.[key]?.data?.id);
+              for (const number of ["300", "310"]) {
+                const selected = rows.filter(row => row.attributes?.version === number);
+                console.log(`asc_audit_exact_requested_build_count code=${number} count=${selected.length}`);
+                for (const row of selected) {
+                  const train = related(row, "preReleaseVersion", "preReleaseVersions");
+                  const attachment = related(row, "appStoreVersion", "appStoreVersions");
+                  console.log(`asc_audit_exact_requested_build ${JSON.stringify({ number,
+                    train: safe(train?.attributes?.version), platform: safe(train?.attributes?.platform),
+                    processing: safe(row.attributes.processingState), audience: safe(row.attributes.buildAudienceType),
+                    expired: safe(row.attributes.expired), nonExempt: safe(row.attributes.usesNonExemptEncryption),
+                    attachedVersion: safe(attachment?.attributes?.versionString), attachedState: safe(attachment?.attributes?.appVersionState),
+                    attachedReleaseType: safe(attachment?.attributes?.releaseType) })}`);
+                  if (train?.attributes?.platform === "IOS") await declaration(number, row.id);
+                }
               }
             }
             async function france() {
@@ -249,9 +281,9 @@ jobs:
               const automatic = data.filter(row => row.attributes?.hasAccessToAllBuilds === true);
               console.log(`asc_audit_beta_groups count=${data.length} automatic_internal=${automatic.filter(row => row.attributes.isInternalGroup === true).length} automatic_external=${automatic.filter(row => row.attributes.isInternalGroup === false).length}`);
             }
-            const results = await Promise.allSettled([appDeclarations(), builds(), privacy(), reviews(), candidate(), france(), betaGroups()]);
+            const results = await Promise.allSettled([appDeclarations(), builds(), privacy(), reviews(), candidate(), france(), betaGroups(), exactRequested()]);
             for (const [index, result] of results.entries()) {
-              const stage = ["app_declarations", "builds", "privacy", "reviews", "candidate", "france", "beta_groups"][index];
+              const stage = ["app_declarations", "builds", "privacy", "reviews", "candidate", "france", "beta_groups", "exact_requested_builds"][index];
               console.log(`asc_audit_result stage=${stage} status=${result.status}`);
               if (result.status === "rejected") process.exitCode = 1;
             }
