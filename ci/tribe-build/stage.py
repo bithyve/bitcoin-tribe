@@ -145,7 +145,7 @@ def android_credentials():
 def seal(platform, binary, openssl, *, source_aab_sha256=None):
     value = config()
     names = {"android": "tribe-308.aab", "android-apk": "tribe-308-arm64.apk", "ios": "tribe-308.ipa",
-             "ios-archive": "tribe-309.xcarchive.tar.gz"}
+             "ios-archive": "tribe-310.xcarchive.tar.gz"}
     require(platform in names and binary.is_file())
     is_apk = platform == "android-apk"
     require(is_apk == (source_aab_sha256 is not None))
@@ -155,7 +155,7 @@ def seal(platform, binary, openssl, *, source_aab_sha256=None):
         "platform": platform, "name": name, "size": size, "sha256": digest,
         "app_commit": value["app_commit"], "sdk_commit": value["sdk_commit"],
         "native_manifest_sha256": value["native_manifest_sha256"],
-        "package": "com.bithyve.tribe", "version": "0.6.5", "build": 309 if platform == "ios-archive" else 308,
+        "package": "com.bithyve.tribe", "version": "0.6.5", "build": 310 if platform == "ios-archive" else 308,
     }
     if is_apk:
         pin(source_aab_sha256)

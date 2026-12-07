@@ -1,11 +1,11 @@
 {
-  "app_commit": "5866febab79913aa5c240878c65c8cca398d58e5",
+  "app_commit": "db4127fe18f9f5a6359277975a30becdcbc891af",
   "sdk_commit": "01e66361934a2ae55f54f82cfd95dea09627d00d",
-  "native_env_commit": "ecb0c6e34607e5df762ad141a37068b2a3f87320",
-  "native_prefix": "native-sdk/0.6.5-309-stable-rgb",
-  "native_manifest_sha256": "7029ad1b6af649ee8535470e09dbecd3972310ffd26fa54a34279f138b87304d",
+  "native_env_commit": "b1606d74188c772d5c471b0cf2d37c0a00d0c2fd",
+  "native_prefix": "native-sdk/0.6.5-310-stable-rgb",
+  "native_manifest_sha256": "071bdde125591039c068ac18f4c10b54a98e78b023cc597a3e884e80e20adc02",
   "config_env_commit": "2ccca931665f452abacb2f286446617a25c6f31e",
   "config_env_sha256": "85dc6d3286d627c256b19ba04f69569dea5c8c194d8c3da50aa55bc479d44fb9",
-  "recipient_sha256": "c78390130a28f30f19dd00efbf08ed72c2ba959a1c58a7eee6cae224f3c613ff",
+  "recipient_sha256": "07a2eae9f55dff2b5208f37913b713fd69368cc6ebf94496fd0ca6ca931fa76b",
   "android_upload_cert_sha256": "bfa023d99facebafa4a9af22b9e49a13dbbfa3ee825be3da16cca9e3ea1b243a"
 }
