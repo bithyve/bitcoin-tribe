@@ -73,6 +73,16 @@ async function checkedJson(stage, response, expected = 200) {
       "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAUTHENTICATED", "UNAVAILABLE"];
     if (safeStatuses.includes(status)) console.log("play_310_" + stage + "_status=" + status);
     if (reason === "CHANGES_ALREADY_IN_REVIEW") console.log("play_310_existing_review=true");
+    if (["bundle_upload", "edit_production_updated", "edit_validate", "edit_commit"].includes(stage) &&
+        typeof failure?.error?.message === "string") {
+      const message = failure.error.message
+        .replace(/https?:\/\/[^\s]+/gi, "[url]")
+        .replace(/[^\s]+@[^\s]+/g, "[address]")
+        .replace(/[A-Za-z0-9_+./=-]{40,}/g, "[identifier]")
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+        .slice(0, 750);
+      console.log("play_310_" + stage + "_message=" + message);
+    }
     throw new Error(stage + "_http");
   }
   try {
@@ -163,7 +173,7 @@ async function publish(headers, directory) {
   if (!isPublishedBaseline(await readProduction(headers))) throw new Error("unexpected_production_release");
   const generated = await request("before_generated_apks", GENERATED, { headers });
   await generated.body?.cancel();
-  if (generated.status !== 404) throw new Error("version_already_present_or_status_unknown");
+  if (![200, 404].includes(generated.status)) throw new Error("generated_apks_status_unknown");
 
   const editPrefix = PLAY_ROOT + APPLICATION + EDITS;
   const insertion = await editJson("edit_insert", editPrefix, headers, "POST", {});
@@ -184,26 +194,31 @@ async function publish(headers, directory) {
           ["completed", "draft"].includes(release.status))));
     if (!knownTrack) throw new Error("unexpected_edit_production_track");
     const bundles = await editJson("edit_bundles_before", edit + "/bundles", headers);
-    if ((bundles.bundles ?? []).some((bundle) => bundle.versionCode === pins.versionCode)) {
-      throw new Error("version_already_present_in_edit");
+    const saved = (bundles.bundles ?? []).filter((bundle) => bundle.versionCode === pins.versionCode);
+    if (saved.length > 1 || (saved.length === 1 && saved[0].sha256?.toLowerCase() !== pins.aabSha256)) {
+      throw new Error("existing_bundle_pin_mismatch");
     }
-
-    const uploadUrl = PLAY_UPLOAD + APPLICATION + EDITS + "/" + id + "/bundles?uploadType=media";
-    const response = await request("bundle_upload", uploadUrl, {
-      method: "POST",
-      headers: {
-        ...headers,
-        "Content-Type": "application/octet-stream",
-        "Content-Length": String(pins.aabBytes),
-      },
-      body: createReadStream(aab),
-      duplex: "half",
-    }, 240000);
-    const upload = await checkedJson("bundle_upload", response);
-    if (upload.versionCode !== pins.versionCode || upload.sha256?.toLowerCase() !== pins.aabSha256) {
-      throw new Error("uploaded_bundle_pin");
+    if (saved.length === 1) {
+      console.log("play_310_reusing_exact_aab_sha256=" + pins.aabSha256);
+    } else {
+      if (generated.status === 200) throw new Error("existing_bundle_not_in_edit");
+      const uploadUrl = PLAY_UPLOAD + APPLICATION + EDITS + "/" + id + "/bundles?uploadType=media";
+      const response = await request("bundle_upload", uploadUrl, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(pins.aabBytes),
+        },
+        body: createReadStream(aab),
+        duplex: "half",
+      }, 240000);
+      const upload = await checkedJson("bundle_upload", response);
+      if (upload.versionCode !== pins.versionCode || upload.sha256?.toLowerCase() !== pins.aabSha256) {
+        throw new Error("uploaded_bundle_pin");
+      }
+      console.log("play_310_uploaded_aab_sha256=" + pins.aabSha256);
     }
-    console.log("play_310_uploaded_aab_sha256=" + pins.aabSha256);
 
     const target = { track: "production", releases: [{
       name: RELEASE_NAME, versionCodes: [String(pins.versionCode)], status: "completed",

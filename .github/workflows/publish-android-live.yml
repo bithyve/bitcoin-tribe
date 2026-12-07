@@ -3,7 +3,7 @@ name: Tribe 0.6.5 build 310 Google Play production release
 'on':
   push:
     branches: [qa/tribe-play-release-310]
-    paths: [.github/workflows/publish-android-live.yml]
+    paths: [.github/workflows/publish-android-live.yml, ci/tribe-play-release/play.cjs]
 
 permissions:
   contents: read
