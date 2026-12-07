@@ -19,10 +19,9 @@ const exactlyOne = rows => {
   return rows[0];
 };
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-const safeEncryption = value => value === true || value === false ? value : null;
 let phase = 'credential';
 
-async function stage() {
+async function audit() {
   const kid = process.env.FASTLANE_APP_STORE_CONNECT_API_KEY_ID;
   const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID;
   const pem = Buffer.from(process.env.APP_STORE_CONNECT_API_KEY ?? '', 'base64');
@@ -34,24 +33,22 @@ async function stage() {
     pem.fill(0);
   }
   require(kid && issuer && key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails.namedCurve === 'prime256v1');
-  async function request(label, path, patch = null) {
-    const method = patch ? 'PATCH' : 'GET';
+  async function request(label, path) {
     const now = Math.floor(Date.now() / 1000);
     const claims = { iss: issuer, aud: 'appstoreconnect-v1', iat: now, exp: now + 120 };
-    if (!patch) claims.scope = [`GET ${path}`];
+    claims.scope = [`GET ${path}`];
     const jwt = `${encode({ alg: 'ES256', kid, typ: 'JWT' })}.${encode(claims)}`;
     const signature = sign('sha256', Buffer.from(jwt), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
     const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-      method, redirect: 'error', signal: AbortSignal.timeout(15000),
-      headers: { Authorization: `Bearer ${jwt}.${signature}`, ...(patch ? { 'Content-Type': 'application/json' } : {}) },
-      ...(patch ? { body: JSON.stringify(patch) } : {}),
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${jwt}.${signature}` },
     });
-    console.log(`ios_310_stage_http stage=${label} status=${response.status}`);
-    if (response.status === (patch ? 204 : 200)) return patch ? null : response.json();
+    console.log(`ios_310_complete_http stage=${label} status=${response.status}`);
+    if (response.status === 200) return response.json();
     const error = await response.json().catch(() => null);
     const codes = (Array.isArray(error?.errors) ? error.errors : []).map(row => row.code)
       .filter(code => typeof code === 'string' && /^[A-Z_][A-Z0-9_.-]{1,80}$/.test(code));
-    console.log(`ios_310_stage_error stage=${label} codes=${codes.slice(0, 5).join(',') || 'none'}`);
+    console.log(`ios_310_complete_error stage=${label} codes=${codes.slice(0, 5).join(',') || 'none'}`);
     throw new Error();
   }
 
@@ -110,46 +107,41 @@ async function stage() {
       `/v1/builds/${safeId(build.id)}/appEncryptionDeclaration?fields[appEncryptionDeclarations]=appEncryptionDeclarationState`);
     require(relation.data == null);
   }
-  phase = 'before';
-  const before = await versions();
+  phase = 'live_draft_scope';
+  const { live, draft } = await versions();
   await franceExcluded();
-  const [liveBuild, draftBuild, pending, fresh] = await Promise.all([
-    linked(before.live, 'public_build'), linked(before.draft, 'draft_build'), review(before.draft), candidate(),
+  const [liveBuild, draftBuild, activeReview, fresh] = await Promise.all([
+    linked(live, 'public_build'), linked(draft, 'draft_build'), review(draft), candidate(),
   ]);
-  require(liveBuild.attributes.version === '307');
-  const alreadySelected = draftBuild.id === fresh.id;
-  require(alreadySelected ? draftBuild.attributes.version === '310' : draftBuild.attributes.version === '309');
-  require(fresh.attributes.usesNonExemptEncryption == null);
+  require(liveBuild.attributes.version === '307' && draftBuild.id === fresh.id &&
+    draftBuild.attributes.version === '310' && fresh.attributes.usesNonExemptEncryption == null);
+  require(activeReview.shell && activeReview.item);
   await noDeclaration(fresh);
-  const originalEncryption = safeEncryption(fresh.attributes.usesNonExemptEncryption);
-  console.log(`ios_310_stage_preflight=true valid=true after_approval=true prior_build=${draftBuild.attributes.version} submitted=false`);
-
-  phase = 'one_build_relationship_patch';
-  if (!alreadySelected) {
-    await request('attach_only', `/v1/appStoreVersions/${safeId(before.draft.id)}/relationships/build`,
-      { data: { type: 'builds', id: safeId(fresh.id) } });
-  }
-  phase = 'after';
-  const after = await versions();
-  require(after.live.id === before.live.id && after.draft.id === before.draft.id &&
-    JSON.stringify(after.live.attributes) === JSON.stringify(before.live.attributes) &&
-    JSON.stringify(after.draft.attributes) === JSON.stringify(before.draft.attributes));
-  const [publicAfter, draftAfter, reviewAfter] = await Promise.all([
-    linked(after.live, 'public_build_readback'), linked(after.draft, 'draft_build_readback'), review(after.draft),
-  ]);
-  require(publicAfter.id === liveBuild.id && draftAfter.id === fresh.id && draftAfter.attributes.version === '310' &&
-    safeEncryption(draftAfter.attributes.usesNonExemptEncryption) === originalEncryption &&
-    reviewAfter.shell === pending.shell && reviewAfter.item === pending.item);
-  await franceExcluded();
-  await noDeclaration(draftAfter);
-  const beta = (await request('build_beta_compliance_readback', `/v1/builds/${safeId(draftAfter.id)}/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState`)).data;
+  const beta = (await request('build_beta_compliance', `/v1/builds/${safeId(fresh.id)}/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState`)).data;
   const missing = beta?.type === 'buildBetaDetails' && beta.attributes?.internalBuildState === 'MISSING_EXPORT_COMPLIANCE' &&
-    beta.attributes?.externalBuildState === 'MISSING_EXPORT_COMPLIANCE';
-  require(missing);
-  console.log(`ios_310_stage_result=ready_for_review submitted=false previous_public=307 exact_build=310 existing_draft=true release_mode=AFTER_APPROVAL france=false encryption_flag=${originalEncryption} missing_compliance=${missing}`);
+    beta.attributes.externalBuildState === 'MISSING_EXPORT_COMPLIANCE';
+  console.log(`ios_310_complete_state=READY_FOR_REVIEW submitted=false build=310 build_processing=VALID after_approval=true france=false previously_public=307 encryption_flag=null missing_compliance=${missing}`);
+
+  phase = 'metadata';
+  const details = (await request('app_store_review_detail',
+    `/v1/appStoreVersions/${safeId(draft.id)}/appStoreReviewDetail` +
+    '?fields[appStoreReviewDetails]=contactFirstName,contactLastName,contactPhone,contactEmail,demoAccountRequired,demoAccountName,demoAccountPassword,notes')).data;
+  require(details?.type === 'appStoreReviewDetails');
+  const present = value => typeof value === 'string' && value.trim().length > 0;
+  const fields = details.attributes ?? {};
+  const contactComplete = ['contactFirstName', 'contactLastName', 'contactPhone', 'contactEmail'].every(name => present(fields[name]));
+  const demoRequired = typeof fields.demoAccountRequired === 'boolean' ? fields.demoAccountRequired : 'unset';
+  const demoCredentialsPresent = ['demoAccountName', 'demoAccountPassword'].every(name => present(fields[name]));
+  console.log(`ios_310_complete_review_details=true contact_complete=${contactComplete} demo_required=${demoRequired} demo_credentials_present=${demoCredentialsPresent} notes_present=${present(fields.notes)}`);
+
+  phase = 'declarations';
+  const declarations = list(await request('app_encryption_declarations',
+    `/v1/appEncryptionDeclarations?filter[app]=${appId}&fields[appEncryptionDeclarations]=appEncryptionDeclarationState&limit=50`), 'appEncryptionDeclarations');
+  const approved = declarations.filter(row => row.attributes?.appEncryptionDeclarationState === 'APPROVED');
+  console.log(`ios_310_complete_declarations visible=${declarations.length} approved=${approved.length}`);
 }
 
-stage().catch(() => {
-  console.log(`ios_310_stage_failed_phase=${phase}`);
+audit().catch(() => {
+  console.log(`ios_310_complete_failed_phase=${phase}`);
   process.exitCode = 1;
 });

@@ -1,31 +1,31 @@
-name: Stage exact Tribe 310 on the existing App Store draft
+name: Read exact Tribe iOS 310 App Review draft and metadata
 
 'on':
   push:
-    branches: [qa/tribe-ios-stage-exact-310]
+    branches: [qa/tribe-ios-final-read-310]
 
 permissions:
   contents: read
 
 concurrency:
-  group: tribe-ios-stage-exact-310
+  group: tribe-ios-final-read-310
   cancel-in-progress: false
 
 jobs:
-  stage:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-stage-exact-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Stage verified Tribe iOS 310 on its existing unsubmitted draft'
+  read:
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-final-read-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Read exact staged Tribe iOS 310 review readiness'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
-      - name: Check out the reviewed exact build relationship helper
+      - name: Check out the reviewed GET-only helper
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Update only the existing unsubmitted version build relationship
+      - name: Read existing unsubmitted version metadata and compliance
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: node ci/tribe-store/stage-ios-310.mjs
+        run: node ci/tribe-store/read-ios-310.mjs
