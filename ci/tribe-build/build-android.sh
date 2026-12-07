@@ -32,6 +32,8 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$app/android/local.properties"
   printf 'android_gradle_exit=%s\n' "$code"
   exit "$code"
 }
+python3 "$tooling/stage.py" verify-source "$app"
+git -C "$app" diff --exit-code --quiet HEAD
 binary="$app/android/app/build/outputs/bundle/productionRelease/app-production-release.aab"
 test -s "$binary"
 jarsigner -verify "$binary" > "$work/android-signature.log" 2>&1 || { echo "AAB signature validation failed"; exit 1; }
@@ -59,7 +61,7 @@ manifest = parse(sys.argv[2]).getroot()
 native = "{http://schemas.android.com/apk/res/android}"
 assert manifest.attrib["package"] == "com.bithyve.tribe"
 assert manifest.attrib[native+"versionName"] == "0.6.5"
-assert manifest.attrib[native+"versionCode"] == "309"
+assert manifest.attrib[native+"versionCode"] == "310"
 assert manifest.find("uses-sdk").get(native+"targetSdkVersion") == "36"
 with ZipFile(sys.argv[1]) as bundle:
     libraries = [n for n in bundle.namelist() if n.startswith("base/lib/") and n.endswith(".so")]
@@ -79,5 +81,5 @@ with ZipFile(sys.argv[1]) as bundle:
     print("aab_hermes_sha256=" + hashlib.sha256(hm).hexdigest())
     print("aab_privacy_policy_url_present=true")
 PY
-echo "AAB identity com.bithyve.tribe 0.6.5 (309) verified with ARM64 RGB library"
+echo "AAB identity com.bithyve.tribe 0.6.5 (310) verified with ARM64 RGB library"
 python3 "$tooling/stage.py" seal android "$binary" /usr/bin/openssl

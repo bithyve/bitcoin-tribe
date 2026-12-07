@@ -169,7 +169,7 @@ def main(app, log):
     with tarfile.open(archive_file, "x") as archive:
         archive.addfile(entry, io.BytesIO(report))
 
-    ciphertext = Path(os.environ["RUNNER_TEMP"]) / "tribe-309-android-gradle-diagnostic.tar.cms"
+    ciphertext = Path(os.environ["RUNNER_TEMP"]) / "tribe-310-android-gradle-diagnostic.tar.cms"
     temporary = WORK / "android-gradle-sanitized.cms"
     subprocess.run(["/usr/bin/openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-stream",
                     "-outform", "DER", "-in", str(archive_file), "-out", str(temporary),

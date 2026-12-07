@@ -32,7 +32,7 @@ def config():
             pin(content, 40)
         if name.endswith("_sha256"):
             pin(content)
-    require(value["build_number"] == 309)
+    require(value["build_number"] == 310)
     prefix = relative_path(value["native_prefix"])
     require(prefix.parts[0] == "native-sdk" and len(prefix.parts) > 1)
     require(hash_file(TOOLS / "recipient.pem")[0] == value["recipient_sha256"])
