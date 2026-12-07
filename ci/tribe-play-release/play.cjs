@@ -226,8 +226,17 @@ async function publish(headers, directory) {
     }] };
     const updated = await editJson("edit_production_updated", track, headers, "PUT", target);
     if (!isSingleTrackRelease(updated, pins.versionCode)) throw new Error("updated_production_mismatch");
-    const validated = await editJson("edit_validate", edit + ":validate", headers, "POST");
-    if (validated.id !== id) throw new Error("validated_edit_mismatch");
+    const validation = await request("edit_validate", edit + ":validate", { method: "POST", headers });
+    const validationError = validation.status === 400 ? await validation.clone().json().catch(() => null) : null;
+    const needsConsoleReview = validationError?.error?.status === "INVALID_ARGUMENT" &&
+      validationError.error.message === "Changes cannot be sent for review automatically. Please set the query parameter changesNotSentForReview to true. Once committed, the changes in this edit can be sent for review from the Google Play Console UI.";
+    if (needsConsoleReview) {
+      await validation.body?.cancel();
+      console.log("play_310_google_requires_console_review=true");
+    } else {
+      const validated = await checkedJson("edit_validate", validation);
+      if (validated.id !== id) throw new Error("validated_edit_mismatch");
+    }
 
     shouldDiscard = false;
     const commit = await request("edit_commit",
