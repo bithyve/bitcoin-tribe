@@ -1,24 +1,24 @@
-name: Tribe 308 Google Play metadata preflight
+name: Tribe 0.6.5 build 310 Google Play production release
 
 'on':
   push:
-    branches: [qa/tribe-play-release-308]
+    branches: [qa/tribe-play-release-310]
     paths: [.github/workflows/publish-android-live.yml]
 
 permissions:
   contents: read
 
 concurrency:
-  group: tribe-play-production-308
+  group: tribe-play-production-310
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-play-release-308' }}
+  release:
+    if: ${{ github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-play-release-310' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
-      - name: Check out exact preflight source
+      - name: Check out exact release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
@@ -29,7 +29,19 @@ jobs:
         with:
           node-version: '22.23.3'
 
-      - name: Read production lifecycle and generated-APK availability
+      - name: Stage and verify the signed production bundle and release notes
+        env:
+          TRIBE_ENV_REPO_TOKEN: ${{ secrets.ACCESS_TOKEN_GITHUB }}
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/tribe-play-310"
+          node ci/tribe-play-release/stage.cjs "$RUNNER_TEMP/tribe-play-310"
+
+      - name: Validate and stage build 310 on the production track
         env:
           PLAY_STORE_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
-        run: node ci/tribe-play-release/play.cjs preflight
+        run: node ci/tribe-play-release/play.cjs publish "$RUNNER_TEMP/tribe-play-310"
+
+      - name: Remove runner-local staging files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/tribe-play-310"

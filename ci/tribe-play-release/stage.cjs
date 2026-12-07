@@ -8,7 +8,7 @@ const { pipeline } = require("node:stream/promises");
 const pins = require("./pins.cjs");
 
 const RAW = "https://raw.githubusercontent.com/bithyve/bitcoin-tribe-envs/" +
-  pins.envCommit + "/qa/release-308/";
+  pins.envCommit + "/qa/release-310/";
 
 async function verifyFile(file, expected, maxBytes, exactBytes) {
   const hash = createHash("sha256");
@@ -27,7 +27,7 @@ async function fetchFile(directory, name, token, maxBytes) {
     redirect: "error",
     signal: AbortSignal.timeout(120000),
   });
-  console.log("play_308_private_" + (name.endsWith(".aab") ? "aab" : "notes") + "_http=" + response.status);
+  console.log("play_310_private_" + (name.endsWith(".aab") ? "aab" : "notes") + "_http=" + response.status);
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel();
     throw new Error();
@@ -51,18 +51,18 @@ async function main() {
   process.umask(0o077);
   if (!token || /\s/.test(token)) throw new Error();
   const directory = process.argv[2];
-  const aab = await fetchFile(directory, "tribe-308.aab", token, pins.aabBytes);
+  const aab = await fetchFile(directory, "tribe-310.aab", token, pins.aabBytes);
   await verifyFile(aab, pins.aabSha256, pins.aabBytes, pins.aabBytes);
   const notes = await fetchFile(directory, "whats-new-en-US.txt", token, 2048);
   await verifyFile(notes, pins.notesSha256, 2048);
-  console.log("play_308_pinned_aab_sha256=" + pins.aabSha256);
-  console.log("play_308_pinned_aab_bytes=" + pins.aabBytes);
-  console.log("play_308_pinned_notes_sha256=" + pins.notesSha256);
+  console.log("play_310_pinned_aab_sha256=" + pins.aabSha256);
+  console.log("play_310_pinned_aab_bytes=" + pins.aabBytes);
+  console.log("play_310_pinned_notes_sha256=" + pins.notesSha256);
 }
 
 if (require.main === module) {
   main().catch(() => {
-    console.log("play_308_failed_stage=private_payload");
+    console.log("play_310_failed_stage=private_payload");
     process.exitCode = 1;
   });
 }
