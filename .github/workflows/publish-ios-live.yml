@@ -1,14 +1,14 @@
-name: Read Bitcoin Tribe iOS 309 App Store readiness
+name: Read Bitcoin Tribe iOS build 310 availability
 
 on:
   push:
-    branches: [qa/tribe-ios-store-audit-309]
+    branches: [qa/tribe-ios-store-audit-310]
 
 permissions: {}
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-store-audit-309' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Tribe 309 App Store and France state'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-store-audit-310' && github.event_name == 'push' && github.event.head_commit.message == 'Read exact Tribe iOS 310 availability and current 309 draft'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -209,6 +209,13 @@ jobs:
                 if (beta?.type === "buildBetaDetails") console.log(`asc_audit_309_beta_compliance ${JSON.stringify(describe(beta.attributes,
                   ["internalBuildState", "externalBuildState"]))}`);
               }
+              const exact310 = exactList(await get("exact_build_310", `/v1/builds?filter[app]=${appId}&filter[version]=310` +
+                "&filter[preReleaseVersion.version]=0.6.5&filter[preReleaseVersion.platform]=IOS" +
+                "&fields[builds]=version,processingState,buildAudienceType,usesNonExemptEncryption&limit=5"), "builds");
+              if (exact310.length > 1 || exact310.some(row => row.attributes?.version !== "310")) throw new Error();
+              console.log(`asc_audit_310_build_count=${exact310.length}`);
+              for (const build of exact310) console.log(`asc_audit_310_build ${JSON.stringify(describe(build.attributes,
+                ["processingState", "buildAudienceType", "usesNonExemptEncryption"]))}`);
               const upload = await get("build_upload_history", `${app}/buildUploads` +
                 "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion,state,platform&limit=200");
               if (upload.data == null) {
@@ -216,10 +223,12 @@ jobs:
                 return;
               }
               if (!Array.isArray(upload.data) || upload.data.some(row => row.type !== "buildUploads")) throw new Error();
-              const pending = upload.data.filter(row => String(row.attributes?.cfBundleVersion) === "309" &&
-                row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
-              console.log(`asc_audit_309_upload_history_count=${pending.length} complete=${upload.links?.next == null}`);
-              for (const row of pending) console.log(`asc_audit_309_upload_state=${safe(row.attributes?.state?.state ?? row.attributes?.state)}`);
+              for (const code of ["309", "310"]) {
+                const pending = upload.data.filter(row => String(row.attributes?.cfBundleVersion) === code &&
+                  row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
+                console.log(`asc_audit_${code}_upload_history_count=${pending.length} complete=${upload.links?.next == null}`);
+                for (const row of pending) console.log(`asc_audit_${code}_upload_state=${safe(row.attributes?.state?.state ?? row.attributes?.state)}`);
+              }
             }
             async function france() {
               const availability = (await get("app_availability", `${app}/appAvailabilityV2` +
