@@ -1,19 +1,19 @@
-name: Stage exact Tribe 309 on the existing App Store draft
+name: Stage exact Tribe 310 on the existing App Store draft
 
 'on':
   push:
-    branches: [qa/tribe-ios-stage-exact-309]
+    branches: [qa/tribe-ios-stage-exact-310]
 
 permissions:
   contents: read
 
 concurrency:
-  group: tribe-ios-stage-exact-309
+  group: tribe-ios-stage-exact-310
   cancel-in-progress: false
 
 jobs:
   stage:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-stage-exact-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Stage verified Tribe iOS 309 on its existing unsubmitted draft'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-stage-exact-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Stage verified Tribe iOS 310 on its existing unsubmitted draft'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -28,4 +28,4 @@ jobs:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: node ci/tribe-store/stage-ios-309.mjs
+        run: node ci/tribe-store/stage-ios-310.mjs

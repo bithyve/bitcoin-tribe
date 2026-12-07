@@ -46,12 +46,12 @@ async function stage() {
       headers: { Authorization: `Bearer ${jwt}.${signature}`, ...(patch ? { 'Content-Type': 'application/json' } : {}) },
       ...(patch ? { body: JSON.stringify(patch) } : {}),
     });
-    console.log(`ios_309_stage_http stage=${label} status=${response.status}`);
+    console.log(`ios_310_stage_http stage=${label} status=${response.status}`);
     if (response.status === (patch ? 204 : 200)) return patch ? null : response.json();
     const error = await response.json().catch(() => null);
     const codes = (Array.isArray(error?.errors) ? error.errors : []).map(row => row.code)
       .filter(code => typeof code === 'string' && /^[A-Z_][A-Z0-9_.-]{1,80}$/.test(code));
-    console.log(`ios_309_stage_error stage=${label} codes=${codes.slice(0, 5).join(',') || 'none'}`);
+    console.log(`ios_310_stage_error stage=${label} codes=${codes.slice(0, 5).join(',') || 'none'}`);
     throw new Error();
   }
 
@@ -88,24 +88,41 @@ async function stage() {
     return { shell: shell.id, item: row.id };
   }
   async function candidate() {
-    const rows = list(await request('build_309', `/v1/builds?filter[app]=${appId}&filter[version]=309` +
+    const rows = list(await request('build_310', `/v1/builds?filter[app]=${appId}&filter[version]=310` +
       '&filter[preReleaseVersion.version]=0.6.5&filter[preReleaseVersion.platform]=IOS' +
       `&fields[builds]=${buildFields}&limit=3`), 'builds');
     const result = exactlyOne(rows);
-    require(result.attributes?.version === '309' && result.attributes.processingState === 'VALID' &&
+    require(result.attributes?.version === '310' && result.attributes.processingState === 'VALID' &&
       result.attributes.expired === false && result.attributes.buildAudienceType === 'APP_STORE_ELIGIBLE');
     return result;
   }
+  async function franceExcluded() {
+    const availability = (await request('availability', `${appPath}/appAvailabilityV2?fields[appAvailabilities]=availableInNewTerritories`)).data;
+    require(availability?.type === 'appAvailabilities');
+    const locations = list(await request('territories', `/v2/appAvailabilities/${safeId(availability.id)}/territoryAvailabilities` +
+      '?fields[territoryAvailabilities]=available,territory&include=territory&fields[territories]=currency&limit=200'), 'territoryAvailabilities');
+    require(locations.length >= 170);
+    const france = exactlyOne(locations.filter(territory => territory.relationships?.territory?.data?.id === 'FRA'));
+    require(france.attributes?.available === false);
+  }
+  async function noDeclaration(build) {
+    const relation = await request('build_encryption_declaration',
+      `/v1/builds/${safeId(build.id)}/appEncryptionDeclaration?fields[appEncryptionDeclarations]=appEncryptionDeclarationState`);
+    require(relation.data == null);
+  }
   phase = 'before';
   const before = await versions();
+  await franceExcluded();
   const [liveBuild, draftBuild, pending, fresh] = await Promise.all([
     linked(before.live, 'public_build'), linked(before.draft, 'draft_build'), review(before.draft), candidate(),
   ]);
   require(liveBuild.attributes.version === '307');
   const alreadySelected = draftBuild.id === fresh.id;
-  require(alreadySelected ? draftBuild.attributes.version === '309' : draftBuild.attributes.version === '308');
+  require(alreadySelected ? draftBuild.attributes.version === '310' : draftBuild.attributes.version === '309');
+  require(fresh.attributes.usesNonExemptEncryption == null);
+  await noDeclaration(fresh);
   const originalEncryption = safeEncryption(fresh.attributes.usesNonExemptEncryption);
-  console.log(`ios_309_stage_preflight=true valid=true after_approval=true prior_build=${draftBuild.attributes.version} submitted=false`);
+  console.log(`ios_310_stage_preflight=true valid=true after_approval=true prior_build=${draftBuild.attributes.version} submitted=false`);
 
   phase = 'one_build_relationship_patch';
   if (!alreadySelected) {
@@ -120,13 +137,19 @@ async function stage() {
   const [publicAfter, draftAfter, reviewAfter] = await Promise.all([
     linked(after.live, 'public_build_readback'), linked(after.draft, 'draft_build_readback'), review(after.draft),
   ]);
-  require(publicAfter.id === liveBuild.id && draftAfter.id === fresh.id && draftAfter.attributes.version === '309' &&
+  require(publicAfter.id === liveBuild.id && draftAfter.id === fresh.id && draftAfter.attributes.version === '310' &&
     safeEncryption(draftAfter.attributes.usesNonExemptEncryption) === originalEncryption &&
     reviewAfter.shell === pending.shell && reviewAfter.item === pending.item);
-  console.log(`ios_309_stage_result=ready_for_review submitted=false previous_public=307 exact_build=309 existing_draft=true release_mode=AFTER_APPROVAL encryption_flag=${originalEncryption}`);
+  await franceExcluded();
+  await noDeclaration(draftAfter);
+  const beta = (await request('build_beta_compliance_readback', `/v1/builds/${safeId(draftAfter.id)}/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState`)).data;
+  const missing = beta?.type === 'buildBetaDetails' && beta.attributes?.internalBuildState === 'MISSING_EXPORT_COMPLIANCE' &&
+    beta.attributes?.externalBuildState === 'MISSING_EXPORT_COMPLIANCE';
+  require(missing);
+  console.log(`ios_310_stage_result=ready_for_review submitted=false previous_public=307 exact_build=310 existing_draft=true release_mode=AFTER_APPROVAL france=false encryption_flag=${originalEncryption} missing_compliance=${missing}`);
 }
 
 stage().catch(() => {
-  console.log(`ios_309_stage_failed_phase=${phase}`);
+  console.log(`ios_310_stage_failed_phase=${phase}`);
   process.exitCode = 1;
 });
