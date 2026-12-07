@@ -1,27 +1,41 @@
-name: Upload exact Bitcoin Tribe iOS 309
+name: Transfer exact Bitcoin Tribe iOS 310 with binary-only Fastlane Pilot
 
 on:
   push:
-    branches: [qa/tribe-ios-upload-exact-309]
+    branches: [qa/tribe-ios-upload-exact-310]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: tribe-ios-upload-exact-309
+  group: tribe-ios-upload-exact-310
   cancel-in-progress: false
 
 jobs:
   upload:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-upload-exact-309' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Upload approved Bitcoin Tribe iOS 309 exact IPA'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-upload-exact-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Upload exact Tribe iOS 310 through binary-only Fastlane Pilot'
     runs-on: macos-26
     timeout-minutes: 20
     env:
-      TRIBE_PAYLOAD_COMMIT: d8a0883731f543056ab5a3e0c5f47d08d7173baa
-      TRIBE_IPA_PATH: qa/release-309/tribe-309.ipa
-      TRIBE_IPA_SHA256: a1030ae706ebd765c5e1a35a45999d89ac25c1459f6773297868e1e25d39f009
-      TRIBE_IPA_SIZE: '51977357'
+      TRIBE_PAYLOAD_COMMIT: d50429b2c7dfe275c61a9e6d50b6ad15d97080ae
+      TRIBE_IPA_PATH: qa/release-310/tribe-310.ipa
+      TRIBE_IPA_SHA256: 74c005912416d164adcec8d328ce0f4888a2e35d2bdadec1b3193ceea47a9f5b
+      TRIBE_IPA_SIZE: '51977353'
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
+      - name: Check out reviewed Pilot dependency lock only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure Ruby 3.3.14 for locked Pilot
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+        with:
+          ruby-version: '3.3.14'
+          working-directory: ci/tribe-pilot
+          bundler-cache: false
+
       - name: Fetch and verify the exact signed IPA
         shell: bash
         env:
@@ -31,7 +45,7 @@ jobs:
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/tribe-ios-upload.XXXXXXXX")"
           printf 'TRIBE_UPLOAD_DIR=%s\n' "$work" >> "$GITHUB_ENV"
-          python3 - "$work/tribe-309.ipa" <<'PY'
+          python3 - "$work/tribe-310.ipa" <<'PY'
           import hashlib
           from datetime import datetime, timezone
           import os
@@ -58,7 +72,7 @@ jobs:
               size = int(os.environ["TRIBE_IPA_SIZE"])
               if not re.fullmatch(r"[a-f0-9]{40}", commit) or not int(commit, 16) or not token:
                   raise ValueError()
-              if relative != "qa/release-309/tribe-309.ipa":
+              if relative != "qa/release-310/tribe-310.ipa":
                   raise ValueError()
               output = Path(sys.argv[1])
               request = urllib.request.Request(
@@ -88,7 +102,7 @@ jobs:
                       raise ValueError()
                   info = plistlib.loads(archive.read(matches[0]))
                   if (info.get("CFBundleIdentifier"), info.get("CFBundleShortVersionString"),
-                      info.get("CFBundleVersion")) != ("com.bithyve.tribe", "0.6.5", "309"):
+                      info.get("CFBundleVersion")) != ("com.bithyve.tribe", "0.6.5", "310"):
                       raise ValueError()
                   if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"] or info.get("DTSDKName") != "iphoneos26.4":
                       raise ValueError()
@@ -137,7 +151,7 @@ jobs:
               if expected_id not in actual.get("keychain-access-groups", []):
                   raise ValueError()
               print("asc_ipa_signature_verified=true profile_unexpired=true arm64=true iphoneos_sdk=26.4 hbc_privacy_exact=true")
-              print("asc_ipa_verified=true version=0.6.5 build=309")
+              print("asc_ipa_verified=true version=0.6.5 build=310")
               print(f"asc_ipa_sha256={digest}")
           except urllib.error.HTTPError as exc:
               print(f"asc_ipa_stage={stage} http={exc.code}")
@@ -146,6 +160,17 @@ jobs:
               print(f"asc_ipa_failed_stage={stage}")
               raise SystemExit(1)
           PY
+      - name: Prepare exact Fastlane without App Store credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export BUNDLE_GEMFILE="$GITHUB_WORKSPACE/ci/tribe-pilot/Gemfile"
+          export BUNDLE_PATH="$TRIBE_UPLOAD_DIR/bundle"
+          export BUNDLE_FROZEN=true
+          bundle install --jobs 2 --retry 2 > "$TRIBE_UPLOAD_DIR/bundle.log" 2>&1 || { echo 'asc_pilot_dependency_setup_failed=true'; exit 1; }
+          bundle exec ruby -e 'abort unless Gem::Specification.find_by_name("fastlane").version.to_s == "2.229.1"; puts "asc_pilot_version=2.229.1"'
+
       - name: Verify App Store identity and upload the exact IPA once
         shell: bash
         env:
@@ -159,7 +184,7 @@ jobs:
           node <<'NODE'
           const { createPrivateKey, sign } = require("node:crypto");
           const { openSync, closeSync, readFileSync, unlinkSync, writeFileSync } = require("node:fs");
-          const { spawnSync } = require("node:child_process");
+          const { spawn } = require("node:child_process");
           const { join } = require("node:path");
 
           const bundleID = "com.bithyve.tribe";
@@ -181,14 +206,15 @@ jobs:
               if (!/^[A-Z0-9]{10}$/.test(keyID ?? "") ||
                   !/^[a-f0-9-]{36}$/i.test(issuer ?? "") || !encoded) throw new Error();
               const work = process.env.TRIBE_UPLOAD_DIR;
-              keyFile = join(work, `AuthKey_${keyID}.p8`);
+              keyFile = join(work, "pilot-api-key.json");
               const pem = Buffer.from(encoded, "base64");
               let key;
               try {
                 key = createPrivateKey(pem);
                 if (key.asymmetricKeyType !== "ec" ||
                     key.asymmetricKeyDetails.namedCurve !== "prime256v1") throw new Error();
-                writeFileSync(keyFile, pem, { flag: "wx", mode: 0o600 });
+                writeFileSync(keyFile, JSON.stringify({ key_id: keyID, issuer_id: issuer,
+                  key: pem.toString("utf8"), duration: 900, in_house: false }), { flag: "wx", mode: 0o600 });
               } finally {
                 pem.fill(0);
               }
@@ -221,32 +247,32 @@ jobs:
 
               stage = "build_duplicate_check";
               const buildsPath = `/v1/builds?filter[app]=${storeID}` +
-                "&filter[version]=309&filter[preReleaseVersion.version]=0.6.5" +
+                "&filter[version]=310&filter[preReleaseVersion.version]=0.6.5" +
                 "&filter[preReleaseVersion.platform]=IOS&fields[builds]=version,processingState&limit=2";
               function exactBuilds(document) {
                 if (!Array.isArray(document.data) || document.links?.next != null ||
                     document.data.length > 1 || document.data.some(row => row.type !== "builds" ||
-                    row.attributes?.version !== "309")) throw new Error();
+                    row.attributes?.version !== "310")) throw new Error();
                 return document.data;
               }
               const prior = exactBuilds(await get(buildsPath, "build_before"));
               if (prior.length) {
-                console.log("asc_upload_skipped=build_309_already_exists");
+                console.log("asc_upload_skipped=build_310_already_exists");
                 throw new Error();
               }
-              console.log("asc_build_309_absent=true");
+              console.log("asc_build_310_absent=true");
               stage = "pending_delivery_check";
               const history = await get(`/v1/apps/${storeID}/buildUploads` +
                 "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion,state,platform&limit=200", "delivery_history");
               if (!Array.isArray(history.data) || history.links?.next != null ||
                   history.data.some(row => row.type !== "buildUploads")) throw new Error();
-              const priorDelivery = history.data.some(row => String(row.attributes?.cfBundleVersion) === "309" &&
+              const priorDelivery = history.data.some(row => String(row.attributes?.cfBundleVersion) === "310" &&
                 row.attributes?.cfBundleShortVersionString === "0.6.5" && row.attributes?.platform === "IOS");
               if (priorDelivery) {
-                console.log("asc_upload_skipped=delivery_309_already_exists");
+                console.log("asc_upload_skipped=delivery_310_already_exists");
                 throw new Error();
               }
-              console.log("asc_309_delivery_history_clear=true");
+              console.log("asc_310_delivery_history_clear=true");
               stage = "expiry";
               if (Date.now() >= expiresAt) throw new Error();
               stage = "upload";
@@ -255,10 +281,24 @@ jobs:
               let delivery;
               try {
                 console.log("asc_ipa_upload_invoked_once=true");
-                delivery = spawnSync("/usr/bin/xcrun", ["altool", "--upload-package",
-                  join(work, "tribe-309.ipa"), "--api-key", keyID, "--api-issuer", issuer,
-                  "--p8-file-path", keyFile, "--output-format", "json"], {
-                  stdio: ["ignore", log, log], timeout: 480000,
+                const env = {...process.env,
+                  BUNDLE_GEMFILE: join(process.env.GITHUB_WORKSPACE, "ci/tribe-pilot/Gemfile"),
+                  BUNDLE_PATH: join(work, "bundle"), BUNDLE_FROZEN: "true",
+                  FASTLANE_SKIP_UPDATE_CHECK: "1", FASTLANE_DISABLE_COLORS: "1", FASTLANE_OPT_OUT_USAGE: "1",
+                  PILOT_SKIP_WAITING_FOR_BUILD_PROCESSING: "true", PILOT_SKIP_SUBMISSION: "true" };
+                for (const name of ["PILOT_CHANGELOG", "PILOT_GROUPS", "PILOT_DISTRIBUTE_ONLY", "PILOT_DISTRIBUTE_EXTERNAL",
+                  "PILOT_USES_NON_EXEMPT_ENCRYPTION", "PILOT_BETA_APP_DESCRIPTION", "PILOT_NOTIFY_EXTERNAL_TESTERS"]) {
+                  delete env[name];
+                }
+                console.log("asc_pilot_binary_only skip_waiting_for_build_processing=true skip_submission=true changelog=false");
+                delivery = await new Promise(resolve => {
+                  const process = spawn("bundle", ["exec", "fastlane", "run", "upload_to_testflight",
+                    `api_key_path:${keyFile}`, `ipa:${join(work, "tribe-310.ipa")}`, `app_identifier:${bundleID}`,
+                    "skip_waiting_for_build_processing:true", "skip_submission:true"], {
+                    cwd: work, env, stdio: ["ignore", log, log], timeout: 480000,
+                  });
+                  process.once("error", error => resolve({ status: null, error }));
+                  process.once("close", (status, signal) => resolve({ status, signal }));
                 });
               } finally {
                 closeSync(log);
@@ -266,7 +306,7 @@ jobs:
               if (delivery.status !== 0) {
                 const logText = readFileSync(logPath, "utf8");
                 const codes = [...new Set(logText.match(/\bITMS-\d{5}\b/g) ?? [])].slice(0, 8);
-                const kind = delivery.error?.code === "ETIMEDOUT" ? "timeout" :
+                const kind = delivery.error?.code === "ETIMEDOUT" || delivery.signal === "SIGTERM" ? "timeout" :
                   /authentication failed|not authorized|invalid.*api.key/i.test(logText) ? "authentication" :
                   /already uploaded|redundant binary|bundle version must be higher/i.test(logText) ? "duplicate" :
                   /expired.*certificate|certificate.*expired/i.test(logText) ? "certificate_expired" :
@@ -274,21 +314,28 @@ jobs:
                 console.log(`asc_ipa_delivery=unconfirmed class=${kind} codes=${codes.join(",") || "none"}`);
                 throw new Error();
               }
+              const logText = readFileSync(logPath, "utf8");
               console.log("asc_ipa_delivery=accepted");
+              console.log(`asc_pilot_post_upload_skipped=${/skipping waiting for build processing/i.test(logText)}`);
 
               stage = "build_status";
               const validStates = new Set(["PROCESSING", "FAILED", "INVALID", "VALID"]);
               for (let attempt = 0; attempt < 20; attempt++) {
-                const [build] = exactBuilds(await get(buildsPath, "build_after"));
+                let build;
+                try {
+                  [build] = exactBuilds(await get(buildsPath, "build_after"));
+                } catch {
+                  console.log("asc_build_310_readback_transient=true");
+                }
                 const state = build?.attributes?.processingState;
                 if (build && validStates.has(state)) {
-                  console.log(`asc_build_309_processing_state=${state}`);
+                  console.log(`asc_build_310_processing_state=${state}`);
                   if (state === "VALID") return;
                   if (state === "FAILED" || state === "INVALID") throw new Error();
                 }
                 await new Promise(resolve => setTimeout(resolve, 15000));
               }
-              console.log("asc_build_309_processing_state=WAITING");
+              console.log("asc_build_310_processing_state=WAITING");
             } catch {
               console.log(`asc_failed_stage=${stage}`);
               process.exitCode = 1;
