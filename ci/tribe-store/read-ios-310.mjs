@@ -18,6 +18,7 @@ const exactlyOne = rows => {
   require(rows.length === 1);
   return rows[0];
 };
+const state = value => typeof value === 'string' && /^[A-Z][A-Z_]{1,60}$/.test(value) ? value : 'UNKNOWN';
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 let phase = 'credential';
 
@@ -61,8 +62,7 @@ async function audit() {
     const select = version => exactlyOne(rows.filter(row => row.attributes?.platform === 'IOS' && row.attributes.versionString === version));
     const live = select('0.6.4');
     const draft = select('0.6.5');
-    require(rows.length === 2 && live.attributes.appVersionState === 'READY_FOR_DISTRIBUTION' &&
-      draft.attributes.appVersionState === 'READY_FOR_REVIEW' && draft.attributes.releaseType === 'AFTER_APPROVAL');
+    require(rows.length === 2);
     return { live, draft };
   }
   async function linked(version, label) {
@@ -74,15 +74,17 @@ async function audit() {
     const items = list(await request('review_inventory', `${appPath}/reviewSubmissions?filter[platform]=IOS&filter[state]=${activeStates}` +
       '&fields[reviewSubmissions]=platform,state,submittedDate,app,appStoreVersionForReview&include=app,appStoreVersionForReview' +
       '&fields[appStoreVersions]=versionString&fields[apps]=bundleId&limit=20'), 'reviewSubmissions');
-    const shell = exactlyOne(items);
-    require(shell.attributes?.platform === 'IOS' && shell.attributes.state === 'READY_FOR_REVIEW' &&
-      shell.attributes.submittedDate == null && shell.relationships?.app?.data?.id === appId &&
+    const exact = items.filter(shell => shell.attributes?.platform === 'IOS' &&
+      shell.relationships?.app?.data?.id === appId &&
       shell.relationships?.appStoreVersionForReview?.data?.id === version.id);
-    const row = exactlyOne(list(await request('review_items', `/v1/reviewSubmissions/${safeId(shell.id)}/items` +
-      '?fields[reviewSubmissionItems]=state,appStoreVersion&include=appStoreVersion' +
-      '&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=20'), 'reviewSubmissionItems'));
-    require(row.attributes?.state === 'READY_FOR_REVIEW' && row.relationships?.appStoreVersion?.data?.id === version.id);
-    return { shell: shell.id, item: row.id };
+    console.log(`ios_310_complete_review_inventory active=${items.length} exact_version=${exact.length}`);
+    for (const shell of exact) {
+      const rows = list(await request('review_items', `/v1/reviewSubmissions/${safeId(shell.id)}/items` +
+        '?fields[reviewSubmissionItems]=state,appStoreVersion&include=appStoreVersion' +
+        '&fields[appStoreVersions]=platform,versionString,appVersionState,releaseType&limit=20'), 'reviewSubmissionItems');
+      const match = rows.filter(row => row.relationships?.appStoreVersion?.data?.id === version.id);
+      console.log(`ios_310_complete_review_state=${state(shell.attributes.state)} submitted=${shell.attributes.submittedDate != null} items=${rows.length} exact_items=${match.length} item_states=${match.map(row => state(row.attributes?.state)).join(',') || 'none'}`);
+    }
   }
   async function candidate() {
     const rows = list(await request('build_310', `/v1/builds?filter[app]=${appId}&filter[version]=310` +
@@ -93,47 +95,43 @@ async function audit() {
       result.attributes.expired === false && result.attributes.buildAudienceType === 'APP_STORE_ELIGIBLE');
     return result;
   }
-  async function franceExcluded() {
+  async function franceAvailability() {
     const availability = (await request('availability', `${appPath}/appAvailabilityV2?fields[appAvailabilities]=availableInNewTerritories`)).data;
     require(availability?.type === 'appAvailabilities');
     const locations = list(await request('territories', `/v2/appAvailabilities/${safeId(availability.id)}/territoryAvailabilities` +
       '?fields[territoryAvailabilities]=available,territory&include=territory&fields[territories]=currency&limit=200'), 'territoryAvailabilities');
     require(locations.length >= 170);
     const france = exactlyOne(locations.filter(territory => territory.relationships?.territory?.data?.id === 'FRA'));
-    require(france.attributes?.available === false);
+    require(typeof france.attributes?.available === 'boolean');
+    return france.attributes.available;
   }
-  async function noDeclaration(build) {
+  async function declaration(build) {
     const relation = await request('build_encryption_declaration',
       `/v1/builds/${safeId(build.id)}/appEncryptionDeclaration?fields[appEncryptionDeclarations]=appEncryptionDeclarationState`);
-    require(relation.data == null);
+    require(relation.data == null || relation.data.type === 'appEncryptionDeclarations');
+    return relation.data;
   }
   phase = 'live_draft_scope';
   const { live, draft } = await versions();
-  await franceExcluded();
-  const [liveBuild, draftBuild, activeReview, fresh] = await Promise.all([
-    linked(live, 'public_build'), linked(draft, 'draft_build'), review(draft), candidate(),
+  const [liveBuild, draftBuild, fresh, france] = await Promise.all([
+    linked(live, 'public_build'), linked(draft, 'draft_build'), candidate(), franceAvailability(),
   ]);
-  require(liveBuild.attributes.version === '307' && draftBuild.id === fresh.id &&
-    draftBuild.attributes.version === '310' && fresh.attributes.usesNonExemptEncryption == null);
-  require(activeReview.shell && activeReview.item);
-  await noDeclaration(fresh);
-  const beta = (await request('build_beta_compliance', `/v1/builds/${safeId(fresh.id)}/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState`)).data;
-  const missing = beta?.type === 'buildBetaDetails' && beta.attributes?.internalBuildState === 'MISSING_EXPORT_COMPLIANCE' &&
-    beta.attributes.externalBuildState === 'MISSING_EXPORT_COMPLIANCE';
-  console.log(`ios_310_complete_state=READY_FOR_REVIEW submitted=false build=310 build_processing=VALID after_approval=true france=false previously_public=307 encryption_flag=null missing_compliance=${missing}`);
+  const code = value => typeof value === 'string' && /^\d{1,8}$/.test(value) ? value : 'unknown';
+  console.log(`ios_310_complete_state=${state(draft.attributes.appVersionState)} exact_attached=${draftBuild.id === fresh.id} attached=${code(draftBuild.attributes.version)} candidate=${code(fresh.attributes.version)} build_processing=${state(fresh.attributes.processingState)} release=${state(draft.attributes.releaseType)} france=${france} old_build=${code(liveBuild.attributes.version)} old_state=${state(live.attributes.appVersionState)}`);
 
-  phase = 'metadata';
-  const details = (await request('app_store_review_detail',
-    `/v1/appStoreVersions/${safeId(draft.id)}/appStoreReviewDetail` +
-    '?fields[appStoreReviewDetails]=contactFirstName,contactLastName,contactPhone,contactEmail,demoAccountRequired,demoAccountName,demoAccountPassword,notes')).data;
-  require(details?.type === 'appStoreReviewDetails');
-  const present = value => typeof value === 'string' && value.trim().length > 0;
-  const fields = details.attributes ?? {};
-  const contactComplete = ['contactFirstName', 'contactLastName', 'contactPhone', 'contactEmail'].every(name => present(fields[name]));
-  const demoRequired = typeof fields.demoAccountRequired === 'boolean' ? fields.demoAccountRequired : 'unset';
-  const demoCredentialsPresent = ['demoAccountName', 'demoAccountPassword'].every(name => present(fields[name]));
-  console.log(`ios_310_complete_review_details=true contact_complete=${contactComplete} demo_required=${demoRequired} demo_credentials_present=${demoCredentialsPresent} notes_present=${present(fields.notes)}`);
+  phase = 'build_compliance';
+  const [linkedDeclaration, betaResource] = await Promise.all([
+    declaration(fresh),
+    request('build_beta_compliance', `/v1/builds/${safeId(fresh.id)}/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState`),
+  ]);
+  const beta = betaResource.data;
+  require(beta?.type === 'buildBetaDetails');
+  const flag = fresh.attributes.usesNonExemptEncryption;
+  const encryption = typeof flag === 'boolean' ? flag : 'null';
+  console.log(`ios_310_complete_compliance flag=${encryption} declaration=${linkedDeclaration == null ? 'none' : state(linkedDeclaration.attributes?.appEncryptionDeclarationState)} internal=${state(beta.attributes?.internalBuildState)} external=${state(beta.attributes?.externalBuildState)}`);
 
+  phase = 'review';
+  await review(draft);
   phase = 'declarations';
   const declarations = list(await request('app_encryption_declarations',
     `/v1/appEncryptionDeclarations?filter[app]=${appId}&fields[appEncryptionDeclarations]=appEncryptionDeclarationState&limit=50`), 'appEncryptionDeclarations');

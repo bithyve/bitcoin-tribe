@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-final-read-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Read exact staged Tribe iOS 310 review readiness'
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-final-read-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Refresh exact Tribe iOS 310 review state on December 8'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -23,7 +23,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Read existing unsubmitted version metadata and compliance
+      - name: Read exact version review and encryption compliance
         env:
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
