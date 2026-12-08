@@ -13,8 +13,8 @@ concurrency:
 
 jobs:
   read:
-    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-final-read-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Retry read-only Tribe 310 after Apple connection failure'
-    runs-on: ubuntu-24.04
+    if: github.repository == 'bithyve/bitcoin-tribe' && github.ref == 'refs/heads/qa/tribe-ios-final-read-310' && github.event_name == 'push' && github.run_attempt == '1' && github.event.head_commit.message == 'Read exact Tribe 310 on the established Apple runner'
+    runs-on: macos-26
     timeout-minutes: 4
     steps:
       - name: Check out the reviewed GET-only helper
@@ -25,6 +25,7 @@ jobs:
 
       - name: Read exact version review and encryption compliance
         env:
+          NODE_OPTIONS: --dns-result-order=ipv4first
           FASTLANE_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.FASTLANE_APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
