@@ -40,10 +40,24 @@ async function audit() {
     claims.scope = [`GET ${path}`];
     const jwt = `${encode({ alg: 'ES256', kid, typ: 'JWT' })}.${encode(claims)}`;
     const signature = sign('sha256', Buffer.from(jwt), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-    const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
-      headers: { Authorization: `Bearer ${jwt}.${signature}` },
-    });
+    let response;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+          method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
+          headers: { Authorization: `Bearer ${jwt}.${signature}` },
+        });
+        break;
+      } catch (error) {
+        const code = error.cause?.code;
+        const knownCodes = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED',
+          'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+        const cause = knownCodes.includes(code) ? code : error.name === 'TimeoutError' ? 'timeout' : 'other';
+        console.log(`ios_310_complete_transport stage=${label} attempt=${attempt} cause=${cause}`);
+        if (attempt === 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+      }
+    }
     console.log(`ios_310_complete_http stage=${label} status=${response.status}`);
     if (response.status === 200) return response.json();
     const error = await response.json().catch(() => null);
